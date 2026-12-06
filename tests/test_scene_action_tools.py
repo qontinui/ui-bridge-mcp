@@ -27,7 +27,13 @@ import httpx
 import pytest
 
 import ui_bridge_mcp.server as server_mod
-from ui_bridge_mcp.client import UIBridgeClient, extract_code
+from ui_bridge_mcp.client import (
+    DEFAULT_TIMEOUT,
+    EXECUTE_WITH_DIFF_TIMEOUT_SLACK,
+    UIBridgeClient,
+    _control_batch_timeout,
+    extract_code,
+)
 
 from .mcp_session import FakeRunner, answering, call, call_in_session, text
 
@@ -614,6 +620,151 @@ def test_the_http_timeout_outlasts_the_waits_a_batch_plans(
     runner = answering(monkeypatch, {BATCH: ok(batch_body(results, 2))})
     call("sdk_control_batch", {"steps": waits})
     assert runner.read_timeouts == [55.0]
+
+
+# A componentAction step names its own timeout, ``timeoutMs``, at its top level,
+# and the app runs the batch's steps in one request. Each row below is a batch
+# and the HTTP read timeout it goes out with: the time it plans (a wait's ``ms``,
+# a component action's ``timeoutMs``) plus the slack every timeout here adds, and
+# never under the default.
+SLOW_ACTION = {
+    "type": "componentAction",
+    "componentId": "scene:main",
+    "actionId": "time.step",
+    "timeoutMs": 60000,
+}
+PLANS_A_MINUTE = 60.0 + EXECUTE_WITH_DIFF_TIMEOUT_SLACK
+
+
+@pytest.mark.parametrize(
+    ("steps", "timeout"),
+    [
+        pytest.param([SLOW_ACTION], PLANS_A_MINUTE, id="one component action"),
+        pytest.param(
+            [
+                {**SLOW_ACTION, "timeoutMs": 20000},
+                {"type": "wait", "ms": 1000},
+                {**SLOW_ACTION, "timeoutMs": 25000},
+            ],
+            (20.0 + 1.0 + 25.0) + EXECUTE_WITH_DIFF_TIMEOUT_SLACK,
+            id="component actions and a wait add up",
+        ),
+        pytest.param(
+            [{**SLOW_ACTION, "timeoutMs": 5000}],
+            DEFAULT_TIMEOUT,
+            id="a short timeout keeps the default",
+        ),
+        # What follows is a step whose own ``timeoutMs`` must NOT count. Each sits
+        # beside the 60 s action, because the default would swallow a stray few
+        # seconds when it stood alone: only a step that does count shows it.
+        pytest.param(
+            [
+                SLOW_ACTION,
+                {
+                    "type": "componentAction",
+                    "componentId": "scene:main",
+                    "actionId": "camera.set",
+                    "params": {"timeoutMs": 60000},
+                },
+            ],
+            PLANS_A_MINUTE,
+            id="a timeoutMs inside params is the action's param, not the step's",
+        ),
+        pytest.param(
+            [
+                SLOW_ACTION,
+                {
+                    "type": "action",
+                    "id": CUBE,
+                    "request": {"action": "click"},
+                    "timeoutMs": 60000,
+                },
+            ],
+            PLANS_A_MINUTE,
+            id="an action step's timeoutMs",
+        ),
+        pytest.param(
+            [
+                SLOW_ACTION,
+                {
+                    "type": "action",
+                    "id": CUBE,
+                    "request": {"action": "click", "timeoutMs": 60000},
+                },
+            ],
+            PLANS_A_MINUTE,
+            id="a timeoutMs inside an action step's request",
+        ),
+        pytest.param(
+            [
+                SLOW_ACTION,
+                {
+                    "type": "componentAction",
+                    "componentId": "scene:main",
+                    "actionId": "time.freeze",
+                },
+            ],
+            PLANS_A_MINUTE,
+            id="a component action with no timeoutMs adds nothing",
+        ),
+    ],
+)
+def test_the_http_timeout_outlasts_the_component_actions_a_batch_plans(
+    monkeypatch: pytest.MonkeyPatch, steps: list[dict[str, Any]], timeout: float
+) -> None:
+    results = [step_result(i, step["type"], True) for i, step in enumerate(steps)]
+    runner = answering(monkeypatch, {BATCH: ok(batch_body(results, len(steps)))})
+    result = call("sdk_control_batch", {"steps": steps})
+    assert result.isError is False
+    assert runner.read_timeouts == [timeout]
+
+
+def send_unvalidated(arguments: dict[str, Any]) -> None:
+    """Call ``sdk_control_batch`` through the dispatcher, with no schema check.
+
+    ``call`` goes over a client session, which refuses an argument the tool's
+    schema types otherwise before the tool sees it. A step sent from here arrives
+    as written, so a ``timeoutMs`` of the wrong type reaches the tool.
+    """
+
+    async def go() -> None:
+        try:
+            await server_mod.call_tool("sdk_control_batch", arguments)
+        finally:
+            if server_mod.client is not None:
+                await server_mod.client.close()
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param("60000", id="a string"),
+        pytest.param(True, id="a bool"),
+        pytest.param(-1, id="a negative number"),
+    ],
+)
+def test_the_http_timeout_does_not_coerce_a_component_actions_timeout(
+    monkeypatch: pytest.MonkeyPatch, value: Any
+) -> None:
+    steps = [SLOW_ACTION, {**SLOW_ACTION, "actionId": "camera.set", "timeoutMs": value}]
+    results = [step_result(i, "componentAction", True) for i in range(len(steps))]
+    runner = answering(monkeypatch, {BATCH: ok(batch_body(results, len(steps)))})
+    send_unvalidated({"steps": steps})
+    # Only the 60 s action counts: a bool is not read as 1 ms, a string is not
+    # read as 60 s, and a negative number does not take time off the plan.
+    assert runner.read_timeouts == [PLANS_A_MINUTE]
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_the_batch_timeout_ignores_a_non_finite_component_action_timeout(
+    value: float,
+) -> None:
+    # JSON has no spelling for these and httpx refuses to encode them, so a batch
+    # carrying one is never sent; the sizing is checked on its own.
+    steps = [SLOW_ACTION, {**SLOW_ACTION, "timeoutMs": value}]
+    assert _control_batch_timeout(steps) == PLANS_A_MINUTE
 
 
 def test_a_steps_answer_is_clipped_with_its_real_length(

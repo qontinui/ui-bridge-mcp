@@ -136,7 +136,7 @@ def test_dispatch_sends_a_scene_flow_as_one_batch(
             "componentId": "scene:main",
             "actionId": "camera.set",
             "params": {"position": [0, 2, 5], "target": [0, 0, 0]},
-            "timeoutMs": 5000,
+            "timeoutMs": 60000,
             # A key this server does not know, as a newer app's step may carry.
             "futureKey": {"nested": [1, None]},
         },
@@ -231,6 +231,10 @@ def test_dispatch_sends_a_scene_flow_as_one_batch(
     # order, same keys in the same order, and the key this server does not know.
     assert runner.requests == [("POST", batch, {"actions": steps})]
     assert json.dumps(runner.bodies(batch)[0]["actions"]) == json.dumps(steps)
+    # The HTTP call outlasts the 60 s the camera step may run (60 s plus 10 s of
+    # slack, over the 30 s default), so the app's own timeout answer is not cut
+    # off as a transport failure.
+    assert runner.read_timeouts == [70.0]
     assert is_error is False
     assert report.splitlines() == [
         "Batch succeeded: 4 of 4 steps ran (4 succeeded, 0 failed, 0 not run) in 41ms.",
@@ -304,6 +308,7 @@ def test_dispatch_sends_a_scene_flow_as_one_batch(
     is_error, report = _dispatch("sdk_control_batch", {"steps": steps})
 
     assert refused.requests == [("POST", batch, {"actions": steps})]
+    assert refused.read_timeouts == [70.0]
     assert is_error is True
     assert report.splitlines() == [
         f"Error: [code=invalid_params status=200] {summary}",
