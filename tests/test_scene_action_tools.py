@@ -724,6 +724,224 @@ def test_a_scene_flow_over_one_session_shows_each_answer_and_each_refusal(
 
 
 # =============================================================================
+# componentAction batch steps
+# =============================================================================
+#
+# A componentAction step is sdk_component_action as one step of a batch (the
+# grammar is the app's: ``componentId``, ``actionId`` and the component-action
+# request's own camelCase keys). The tool forwards steps as given, so what these
+# tests pin is what the caller is told and what comes back: the step is
+# advertised, its keys are typed, and an answer's effect verification shows.
+
+COMPONENT_KEYS = ("componentId", "actionId", "params", "verifyEffect", "timeoutMs")
+VERIFIED = {
+    "outcome": "Confirmed",
+    "cause": "causal",
+    "containment": {
+        "predictedSubsetObserved": True,
+        "observedSubsetPredicted": True,
+        "activeNegation": False,
+        "coverage": 1,
+    },
+    "durationMs": 9,
+}
+VERIFIED_LINE = (
+    "      Effect verification: Confirmed (cause: causal; every predicted change "
+    "observed: yes; every observed change predicted: yes; coverage: 1)"
+)
+
+
+def component_step(label: str, action: str, **request: Any) -> dict[str, Any]:
+    """A componentAction step: the component action's request beside its target."""
+    return {
+        "type": "componentAction",
+        "label": label,
+        "componentId": "scene:main",
+        "actionId": action,
+        **request,
+    }
+
+
+def test_a_scene_flow_runs_as_one_batch_of_component_actions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """time.freeze, camera.set, time.step, then a snapshot: ONE call, each step answered."""
+    steps = [
+        component_step("freeze", "time.freeze", verifyEffect=True, requestId="r-1"),
+        component_step(
+            "camera",
+            "camera.set",
+            params={"position": [0, 2, 5], "target": [0, 0, 0]},
+            timeoutMs=5000,
+            # A key this tool does not name, as a newer app's step may carry.
+            futureKey={"nested": [1, None]},
+        ),
+        component_step("step", "time.step", params={"n": 1}),
+        {"type": "snapshot", "label": "after"},
+    ]
+    results = [
+        # Verified, and no result of its own: the verdict is all it answers.
+        step_result(
+            0,
+            "componentAction",
+            True,
+            acted(effectVerification=VERIFIED, requestId="r-1"),
+            label="freeze",
+        ),
+        step_result(1, "componentAction", True, acted(CAMERA_SET), label="camera"),
+        step_result(2, "componentAction", True, acted({"frame": 1}), label="step"),
+        step_result(3, "snapshot", True, {"scenes": []}, label="after"),
+    ]
+    runner = answering(monkeypatch, {BATCH: ok(batch_body(results, 4))})
+    result = call("sdk_control_batch", {"steps": steps})
+    assert result.isError is False
+    # The steps travel exactly as given, under the canonical key.
+    assert runner.bodies(BATCH) == [{"actions": steps}]
+    assert text(result) == "\n".join(
+        [
+            "Batch succeeded: 4 of 4 steps ran (4 succeeded, 0 failed, 0 not run) in 41ms.",
+            '  [0] componentAction "freeze" OK (3ms)',
+            VERIFIED_LINE,
+            '  [1] componentAction "camera" OK (3ms)',
+            '      {"camera":{"position":[0,2,5],"target":[0,0,0],"fov":50}}',
+            '  [2] componentAction "step" OK (3ms)',
+            '      {"frame":1}',
+            '  [3] snapshot "after" OK (3ms)',
+            '      {"scenes":[]}',
+        ]
+    )
+
+
+def test_a_refused_component_action_step_stops_the_batch_and_names_its_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The refused middle step ends the batch under the default stop_on_error."""
+    steps = [
+        component_step("freeze", "time.freeze", verifyEffect=True),
+        component_step("camera", "camera.set", params={"position": [0, 2, 5]}),
+        component_step("step", "time.step", params={"n": 1}),
+        {"type": "snapshot", "label": "after"},
+    ]
+    refusal = refused("invalid_params", "camera.set needs a target")
+    results = [
+        step_result(
+            0,
+            "componentAction",
+            True,
+            acted(FROZEN, effectVerification=VERIFIED),
+            label="freeze",
+        ),
+        step_result(
+            1,
+            "componentAction",
+            False,
+            refusal,
+            label="camera",
+            error="camera.set needs a target",
+            code="invalid_params",
+        ),
+    ]
+    summary = "controlBatch step 1 failed: camera.set needs a target"
+    answering(
+        monkeypatch,
+        {
+            BATCH: {
+                "success": False,
+                "error": summary,
+                "code": "invalid_params",
+                "data": batch_body(results, 4, error=summary, code="invalid_params"),
+            }
+        },
+    )
+    result = call("sdk_control_batch", {"steps": steps})
+    assert result.isError is True
+    assert text(result) == "\n".join(
+        [
+            f"Error: [code=invalid_params status=200] {summary}",
+            "Batch FAILED: 2 of 4 steps ran (1 succeeded, 1 failed, 2 not run) in 41ms.",
+            '  [0] componentAction "freeze" OK (3ms)',
+            '      {"frozen":true,"frame":0,"worldTick":0}',
+            VERIFIED_LINE,
+            '  [1] componentAction "camera" FAILED: [code=invalid_params] '
+            "camera.set needs a target (3ms)",
+            '      {"failureDetails":{"errorCode":"UB-ACTION-FAILED","message":'
+            '"camera.set needs a target"}}',
+            "  2 step(s) not run: an earlier step failed and stop_on_error "
+            "stopped the batch.",
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("componentId", 5),
+        ("actionId", ["camera.set"]),
+        ("params", [1]),
+        ("verifyEffect", "yes"),
+        ("timeoutMs", "fast"),
+        ("requestId", 7),
+    ],
+)
+def test_a_component_action_step_property_of_the_wrong_type_is_refused_unsent(
+    monkeypatch: pytest.MonkeyPatch, key: str, value: Any
+) -> None:
+    results = [step_result(0, "componentAction", True)]
+    runner = answering(monkeypatch, {BATCH: ok(batch_body(results, 1))})
+    step = {**component_step("freeze", "time.freeze"), key: value}
+    result = call("sdk_control_batch", {"steps": [step]})
+    assert result.isError is True
+    assert "is not of type" in text(result)
+    assert runner.requests == []
+
+
+def test_the_batch_tool_advertises_the_component_action_step() -> None:
+    tool = next(
+        t for t in asyncio.run(server_mod.list_tools()) if t.name == "sdk_control_batch"
+    )
+    description = tool.description or ""
+    assert (
+        '{"type": "componentAction", "componentId": "<componentId>", '
+        '"actionId": "<actionId>", "params": {...}}'
+    ) in description
+    flat = " ".join(description.split())
+    assert (
+        "Each step is an action on an element, an action on a component, a wait" in flat
+    )
+    # The app's own key names, not this server's snake_case ones.
+    assert "verifyEffect (not verify_effect)" in flat
+    assert "timeoutMs (not timeout_ms)" in flat
+    # An older app refuses the step, and the caller is told what that looks like.
+    assert (
+        "predates the componentAction step refuses it as an unknown step, "
+        "which is reported as a failed batch"
+    ) in flat
+    # The example flow, in order, as one batch ending in a snapshot.
+    example = description[description.index("Example") :]
+    freeze, camera, step = (
+        example.index(f'"actionId": "{action}"')
+        for action in ("time.freeze", "camera.set", "time.step")
+    )
+    assert freeze < camera < step < example.index('{"type": "snapshot"}')
+
+    items = tool.inputSchema["properties"]["steps"]["items"]
+    properties = items["properties"]
+    assert set(COMPONENT_KEYS) | {"requestId"} <= set(properties)
+    assert [properties[key]["type"] for key in (*COMPONENT_KEYS, "requestId")] == [
+        "string",
+        "string",
+        "object",
+        "boolean",
+        "number",
+        "string",
+    ]
+    # Open on purpose: no step-type enum, and a step may carry keys a newer app reads.
+    assert "enum" not in properties["type"]
+    assert items.get("additionalProperties") is not False
+    assert items["required"] == ["type"]
+
+
+# =============================================================================
 # The declarations
 # =============================================================================
 
