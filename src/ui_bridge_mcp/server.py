@@ -170,9 +170,18 @@ def _nl_action_result(instruction: str, data: Any) -> ToolResult:
 # holds many of them; a cut is marked with the answer's real length.
 BATCH_STEP_DATA_LIMIT = 1000
 # What a step's answer carries besides what the step did: its verdict, error,
-# code and timing are on the step's own line.
+# code and timing are on the step's own line, and its effect verification (when
+# one was asked for) is a line of its own.
 _STEP_BOOKKEEPING = frozenset(
-    {"success", "error", "code", "durationMs", "timestamp", "requestId"}
+    {
+        "success",
+        "error",
+        "code",
+        "durationMs",
+        "timestamp",
+        "requestId",
+        "effectVerification",
+    }
 )
 
 
@@ -251,10 +260,10 @@ def _component_action_result(
 def _step_payload(data: Any) -> Any:
     """What a batch step's answer says beyond its verdict.
 
-    An action step's answer is the action's response: its ``result`` is the
-    part the caller asked for. Anything else (a snapshot step's snapshot, a
-    failed action's ``failureDetails``) is quoted without the bookkeeping the
-    step's own line already carries.
+    An action or componentAction step's answer is the action's response: its
+    ``result`` is the part the caller asked for. Anything else (a snapshot
+    step's snapshot, a failed action's ``failureDetails``) is quoted without the
+    bookkeeping the step's own line already carries.
     """
     if not isinstance(data, dict):
         return data
@@ -276,10 +285,15 @@ def _batch_step_lines(entry: Any) -> list[str]:
         line += f": {reason}"
     line += f" ({step['durationMs']:.0f}ms)" if _number(step.get("durationMs")) else ""
     lines = [line]
-    payload = _step_payload(step.get("data"))
+    data = step.get("data")
+    payload = _step_payload(data)
     if payload not in (None, "", [], {}):
         quoted = json.dumps(payload, separators=(",", ":"), default=str)
         lines.append(f"      {truncate_field(quoted, BATCH_STEP_DATA_LIMIT)}")
+    # A step run with verifyEffect answers with the verdict beside its result.
+    verification = _effect_verification_line(_as_dict(data).get("effectVerification"))
+    if verification is not None:
+        lines.append(f"      {verification}")
     return lines
 
 
@@ -2611,9 +2625,10 @@ snapshots.""",
         name="sdk_control_batch",
         description="""Run an ordered batch of steps in the SDK app as one command.
 
-Each step is an action on an element, a wait, or a snapshot. The batch runs in
-the app without a round trip per step and answers with one entry per step that
-ran: its verdict, its timing and its own answer (an action's result).
+Each step is an action on an element, an action on a component, a wait, or a
+snapshot. The batch runs in the app without a round trip per step and answers
+with one entry per step that ran: its verdict, its timing and its own answer
+(an action's result, and its effect verification when one was asked for).
 
 With stop_on_error (the default) the first failed step ends the batch, and the
 steps after it are reported as not run. A failed batch is an error that still
@@ -2621,11 +2636,32 @@ lists every step that ran, so the steps before the failure stay readable.
 
 Step forms:
   {"type": "action", "id": "<elementId>", "request": {"action": "<action>", "params": {...}}}
+  {"type": "componentAction", "componentId": "<componentId>", "actionId": "<actionId>", "params": {...}}
   {"type": "wait", "ms": <milliseconds>}
   {"type": "snapshot"}
-Give a step a "label" and it is echoed on its entry. Element ids are registered
+Give any step a "label" and it is echoed on its entry. Element ids are registered
 IDs (a Scene Bridge entity is 'scene:<sceneId>:<entityId>'); agent refs like @e1
-are not resolved inside steps.""",
+are not resolved inside steps.
+
+A componentAction step is sdk_component_action as one step. Beside componentId
+and actionId it takes that tool's request, all optional, under the app's own
+names: params, verifyEffect (not verify_effect), timeoutMs (not timeout_ms) and
+requestId. Its entry carries the action's own answer (result, effectVerification),
+and an action the app refuses fails the batch exactly as a failed action step
+does.
+
+Example, a Scene Bridge flow as ONE call: freeze the scene, set the camera, step
+one frame, then snapshot:
+  [{"type": "componentAction", "componentId": "scene:main", "actionId": "time.freeze"},
+   {"type": "componentAction", "componentId": "scene:main", "actionId": "camera.set",
+    "params": {"position": [0, 2, 5], "target": [0, 0, 0]}},
+   {"type": "componentAction", "componentId": "scene:main", "actionId": "time.step",
+    "params": {"n": 1}},
+   {"type": "snapshot"}]
+
+An app whose ui-bridge predates the componentAction step refuses it as an
+unknown step, which is reported as a failed batch. Send those actions one at a
+time with sdk_component_action instead.""",
         inputSchema={
             "type": "object",
             "properties": {
@@ -2636,7 +2672,9 @@ are not resolved inside steps.""",
                         "properties": {
                             "type": {
                                 "type": "string",
-                                "description": "'action', 'wait' or 'snapshot'",
+                                "description": (
+                                    "'action', 'componentAction', 'wait' or 'snapshot'"
+                                ),
                             },
                             "label": {
                                 "type": "string",
@@ -2661,6 +2699,49 @@ are not resolved inside steps.""",
                                 "description": (
                                     "wait step: milliseconds to wait (the app "
                                     "bounds a step and a whole batch to 60000)"
+                                ),
+                            },
+                            "componentId": {
+                                "type": "string",
+                                "description": (
+                                    "componentAction step: the component's "
+                                    "registered ID (a Scene Bridge scene is "
+                                    "'scene:<sceneId>')"
+                                ),
+                            },
+                            "actionId": {
+                                "type": "string",
+                                "description": (
+                                    "componentAction step: the component action "
+                                    "to run (e.g. 'camera.set')"
+                                ),
+                            },
+                            "params": {
+                                "type": "object",
+                                "description": (
+                                    "componentAction step: the action's params"
+                                ),
+                            },
+                            "verifyEffect": {
+                                "type": "boolean",
+                                "description": (
+                                    "componentAction step: true verifies the "
+                                    "action's predicted effect, false skips it, "
+                                    "omitted lets the app decide"
+                                ),
+                            },
+                            "timeoutMs": {
+                                "type": "number",
+                                "description": (
+                                    "componentAction step: the action's own "
+                                    "timeout in milliseconds"
+                                ),
+                            },
+                            "requestId": {
+                                "type": "string",
+                                "description": (
+                                    "componentAction step: an ID of your own, "
+                                    "echoed on the action's response"
                                 ),
                             },
                         },
