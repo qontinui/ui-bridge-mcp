@@ -7,6 +7,7 @@ import base64
 import io
 import json
 import logging
+import math
 import os
 import re
 from dataclasses import dataclass
@@ -211,6 +212,49 @@ def _execute_with_diff_timeout(request: dict[str, Any]) -> float:
     return max(DEFAULT_TIMEOUT, wait_ms / 1000 + EXECUTE_WITH_DIFF_TIMEOUT_SLACK)
 
 
+def _finite_ms(value: Any) -> float | None:
+    """``value`` as milliseconds when it is a finite, non-negative number."""
+    if (
+        isinstance(value, int | float)
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value >= 0
+    ):
+        return float(value)
+    return None
+
+
+def _component_action_timeout(timeout_ms: Any) -> float:
+    """An HTTP timeout that outlasts the action's own ``timeoutMs``.
+
+    The app abandons an action that overruns ``timeoutMs`` and answers with a
+    timeout failure of its own. A shorter HTTP timeout here would cut that
+    answer off and report a transport failure while the app was still waiting.
+    No ``timeoutMs`` means the action has no timeout of its own, and the
+    default applies.
+    """
+    action_ms = _finite_ms(timeout_ms)
+    if action_ms is None:
+        return DEFAULT_TIMEOUT
+    return max(DEFAULT_TIMEOUT, action_ms / 1000 + EXECUTE_WITH_DIFF_TIMEOUT_SLACK)
+
+
+def _control_batch_timeout(steps: list[dict[str, Any]]) -> float:
+    """An HTTP timeout that outlasts the waits a batch plans to make.
+
+    The app runs ``wait`` steps one after another inside one request (its own
+    grammar bounds the total, ``MAX_BATCH_TOTAL_WAIT_MS``), so a batch that
+    waits longer than the default HTTP timeout would otherwise be cut off here
+    and reported as a transport failure while the app was still running it.
+    """
+    planned_ms = sum(
+        _finite_ms(step.get("ms")) or 0.0
+        for step in steps
+        if isinstance(step, dict) and step.get("type") == "wait"
+    )
+    return max(DEFAULT_TIMEOUT, planned_ms / 1000 + EXECUTE_WITH_DIFF_TIMEOUT_SLACK)
+
+
 @dataclass
 class UIBridgeResponse:
     """Response from the UI Bridge API.
@@ -311,6 +355,9 @@ def extract_code(body: Any) -> str | None:
     - legacy / recovery bodies — top-level ``error_code``;
     - SDK action results (``NLActionResponse``) — top-level ``errorCode``;
     - runner ``ApiResponse`` — ``error_detail.code``, then ``refusal.code``;
+    - a failed element or component action's response — the ``errorCode`` in
+      its ``failureDetails``, the canonical ``UB-*`` code of why it failed (a
+      handler's own hoisted ``code`` wins over it);
     - a bare Observation envelope — ``unknown.code`` when ``status == "unknown"``;
     - an ``ApiResponse`` wrapping an envelope — ``data.unknown.code``.
 
@@ -325,6 +372,7 @@ def extract_code(body: Any) -> str | None:
         or _str_field(body, "errorCode")
         or _str_field(body.get("error_detail"), "code")
         or _str_field(body.get("refusal"), "code")
+        or _str_field(body.get("failureDetails"), "errorCode")
         or _envelope_unknown_code(body)
         or _envelope_unknown_code(body.get("data"))
     )
@@ -634,6 +682,7 @@ class UIBridgeClient:
         bare_list_key: str | None = None,
         *,
         unwrapped: bool = False,
+        bare_outcome: bool = False,
     ) -> UIBridgeResponse:
         """Make an HTTP request to the UI Bridge API.
 
@@ -652,6 +701,18 @@ class UIBridgeClient:
                 ``{success, data}`` wrapper (the journey routes answer an
                 Observation envelope or a health object). A 2xx JSON object is
                 then returned whole as ``data``; it is the caller's to read.
+            bare_outcome: The route relays an app's OUTCOME (an action's or a
+                batch's own ``{success, ...}`` answer). An HTTP-transport app
+                wraps it as ``{success, data}``; a WebSocket-transport app's
+                reply is forwarded BARE, with no ``data`` key, by a runner that
+                predates qontinui-runner#3479 (which wraps it the same way).
+                Both shapes are read: a body with a boolean ``success`` and no
+                ``data`` key is taken as the outcome itself and becomes the
+                ``data`` of a successful envelope, so the nested failure rule
+                below applies to it as it does to the wrapped shape, and a
+                failure keeps its body (a batch's per-step results). Without
+                this a bare success is returned with ``data=None``, which drops
+                the very result the call asked for.
         """
         client = await self._get_client()
         url = f"{self.base_url}{endpoint}"
@@ -690,6 +751,12 @@ class UIBridgeClient:
                 return UIBridgeResponse(
                     success=True, data=data, status=response.status_code
                 )
+            if (
+                bare_outcome
+                and isinstance(data.get("success"), bool)
+                and "data" not in data
+            ):
+                data = {"success": True, "data": data}
             # Absent `success` is a failure, never a success.
             success = data.get("success", False) is True
             code = extract_code(data)
@@ -1347,16 +1414,55 @@ class UIBridgeClient:
     ) -> UIBridgeResponse:
         """Execute an action on an element.
 
+        The action is any name the element answers to: a standard verb (click,
+        type, focus, hover) or one of its entity's custom actions. The answer
+        is the app's own action outcome, whichever transport the app is on
+        (``bare_outcome``), so a custom action's ``result`` is not lost.
+
         Args:
             element_id: The element's registered ID.
-            action: Action to perform (click, type, focus, hover).
+            action: Action to perform (click, type, focus, hover, or a custom name).
             params: Optional params (e.g., {"text": "hello"} for type).
         """
         body: dict[str, Any] = {"action": action}
         if params:
             body["params"] = params
         return await self._request(
-            "POST", f"/ui-bridge/sdk/element/{element_id}/action", body
+            "POST",
+            f"/ui-bridge/sdk/element/{quote(element_id, safe='')}/action",
+            body,
+            bare_outcome=True,
+        )
+
+    async def sdk_control_batch(
+        self, steps: list[dict[str, Any]], stop_on_error: bool | None = None
+    ) -> UIBridgeResponse:
+        """Run an ordered batch of action, wait and snapshot steps as one command.
+
+        POSTs ``/ui-bridge/sdk/control/batch``. The step array goes under
+        ``actions``, the canonical key: the runner reads it to record which
+        elements the batch acted on, and ``steps`` is only an alias the app
+        accepts. The answer is the app's ``ControlBatchResponse`` (``results``
+        with one entry per step that ran, the counts, and ``error`` / ``code``
+        when the batch failed). A failed batch keeps that body as ``data``, so
+        the steps that ran before the failure stay readable.
+
+        Args:
+            steps: The steps, each ``{"type": "action", "id": ..., "request": {...}}``,
+                ``{"type": "wait", "ms": ...}`` or ``{"type": "snapshot"}``, with
+                an optional string ``label``.
+            stop_on_error: Stop at the first failed step. ``None`` sends nothing,
+                and the app's own default (stop) applies.
+        """
+        body: dict[str, Any] = {"actions": steps}
+        if stop_on_error is not None:
+            body["stop_on_error"] = stop_on_error
+        return await self._request(
+            "POST",
+            "/ui-bridge/sdk/control/batch",
+            body,
+            timeout=_control_batch_timeout(steps),
+            bare_outcome=True,
         )
 
     async def sdk_snapshot(
@@ -1583,6 +1689,58 @@ class UIBridgeClient:
     async def sdk_components(self) -> UIBridgeResponse:
         """List all registered components in the connected SDK app."""
         return await self._request("GET", "/ui-bridge/sdk/components")
+
+    async def sdk_component_action(
+        self,
+        component_id: str,
+        action_id: str,
+        params: dict[str, Any] | None = None,
+        *,
+        verify_effect: bool | None = None,
+        timeout_ms: int | float | None = None,
+        app_id: str | None = None,
+    ) -> UIBridgeResponse:
+        """Invoke a registered action on a component.
+
+        POSTs ``/ui-bridge/sdk/component/{id}/action/{actionId}``. The answer is
+        the app's ``ComponentActionResponse`` (``result``, ``effectVerification``
+        and the timing), whichever transport the app is on (``bare_outcome``).
+
+        Args:
+            component_id: The component's registered ID (for a Scene Bridge
+                scene, ``scene:<sceneId>``).
+            action_id: The component action to run (``time.freeze``,
+                ``camera.set``, ``pick``, ...).
+            params: Optional action params.
+            verify_effect: ``True`` verifies the action's predicted effect even
+                where the app has verification off; ``False`` skips it even
+                where the action's own declaration would turn it on. ``None``
+                sends nothing, and the app decides.
+            timeout_ms: The action's own timeout, in milliseconds. The app
+                abandons the action when it elapses; ``None`` sends nothing.
+            app_id: Dispatch to this registered app directly, instead of the
+                active SDK connection (the runner's ``?app_id=`` entry point).
+        """
+        body: dict[str, Any] = {}
+        if params:
+            body["params"] = params
+        if verify_effect is not None:
+            body["verifyEffect"] = verify_effect
+        if timeout_ms is not None:
+            body["timeoutMs"] = timeout_ms
+        endpoint = (
+            f"/ui-bridge/sdk/component/{quote(component_id, safe='')}"
+            f"/action/{quote(action_id, safe='')}"
+        )
+        if app_id is not None:
+            endpoint += f"?app_id={quote(app_id, safe='')}"
+        return await self._request(
+            "POST",
+            endpoint,
+            body,
+            timeout=_component_action_timeout(timeout_ms),
+            bare_outcome=True,
+        )
 
     # -------------------------------------------------------------------------
     # SDK Mode - Cross-App Analysis (/ui-bridge/sdk/ai/analyze/*)

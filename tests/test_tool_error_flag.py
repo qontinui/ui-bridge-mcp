@@ -465,6 +465,30 @@ FAILURE_PATHS: list[FailurePath] = [
         {"/ui-bridge/sdk/ai/execute": ok({})},
         "Action outcome UNKNOWN",
     ),
+    FailurePath(
+        "_component_action_result: Component action {} outcome UNKNOWN: the "
+        "response carried no boolean 'success' (got {}). This is not a success.",
+        "sdk_component_action",
+        {"component_id": "scene:main", "action_id": "time.freeze"},
+        {"/ui-bridge/sdk/component/scene:main/action/time.freeze": ok({})},
+        "Component action scene:main.time.freeze outcome UNKNOWN",
+    ),
+    FailurePath(
+        "_batch_result: Batch outcome UNKNOWN: the response carried no boolean "
+        "'success' (got {}). This is not a success.",
+        "sdk_control_batch",
+        {"steps": [{"type": "snapshot"}]},
+        {"/ui-bridge/sdk/control/batch": ok({})},
+        "Batch outcome UNKNOWN: the response carried no boolean 'success'",
+    ),
+    FailurePath(
+        "_batch_result: Batch outcome UNKNOWN: the response carried no 'results' "
+        "list, so whether each step ran is not known. This is not a success.",
+        "sdk_control_batch",
+        {"steps": [{"type": "snapshot"}]},
+        {"/ui-bridge/sdk/control/batch": ok({"success": True})},
+        "Batch outcome UNKNOWN: the response carried no 'results' list",
+    ),
     *[
         FailurePath(
             UNDO_SITE + "{} was not available: nothing was {}.",

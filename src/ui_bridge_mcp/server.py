@@ -239,6 +239,197 @@ def _undo_redo_result(verb: str, past: str, data: Any) -> ToolResult:
     )
 
 
+# The most characters of one batch step's own answer that a report quotes. A
+# step's answer is an action's full response (or a whole snapshot) and a batch
+# holds many of them; a cut is marked with the answer's real length.
+BATCH_STEP_DATA_LIMIT = 1000
+# What a step's answer carries besides what the step did: its verdict, error,
+# code and timing are on the step's own line.
+_STEP_BOOKKEEPING = frozenset(
+    {"success", "error", "code", "durationMs", "timestamp", "requestId"}
+)
+
+
+def _yes_no(value: Any) -> str:
+    """``yes`` / ``no`` for a boolean; anything else is UNKNOWN, not ``no``."""
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    return "UNKNOWN"
+
+
+def _milliseconds(value: Any) -> str:
+    """`` in 12ms`` for a duration the producer sent; nothing for one it did not."""
+    return f" in {value:.0f}ms" if _number(value) else ""
+
+
+def _result_block(result: Any) -> str:
+    """An action's own ``result`` as indented JSON; nothing when it sent none."""
+    if result is None:
+        return ""
+    return "\nResult:\n" + json.dumps(result, indent=2, default=str)
+
+
+def _effect_verification_line(verification: Any) -> str | None:
+    """One line for an action response's ``effectVerification``, or None.
+
+    The app compares what the action's declaration predicted with what it
+    observed (ui-bridge ``control/effect-types.ts`` EffectVerification). An
+    action can succeed and still not have done what was predicted, so the
+    verdict is reported beside the success, never folded into it.
+    """
+    if not isinstance(verification, dict):
+        return None
+    outcome = verification.get("outcome")
+    containment = _as_dict(verification.get("containment"))
+    return (
+        f"Effect verification: {outcome if isinstance(outcome, str) else 'UNKNOWN'} "
+        f"(cause: {verification.get('cause', 'UNKNOWN')}; every predicted change "
+        f"observed: {_yes_no(containment.get('predictedSubsetObserved'))}; every "
+        f"observed change predicted: "
+        f"{_yes_no(containment.get('observedSubsetPredicted'))}; coverage: "
+        f"{containment.get('coverage', 'UNKNOWN')})"
+    )
+
+
+def _component_action_result(
+    component_id: str, action_id: str, data: Any
+) -> ToolResult:
+    """sdk_component_action's outcome, read from the action response's own ``success``.
+
+    A refused action arrives as ``{success: true, data: {success: false, error,
+    code?}}`` over HTTP and as the bare ``{success: false, ...}`` from a
+    WebSocket app (``ComponentActionResponse`` in ui-bridge ``control/
+    types.ts``); the client reports both as a failed request
+    (``UIBridgeClient._request``), so what reaches here either says
+    ``success: true`` or says nothing. Nothing upstream settles a component
+    action's verdict (the runner settles an element action's), so an answer
+    without one is UNKNOWN, never a success.
+    """
+    response = _as_dict(data)
+    outcome = response.get("success")
+    named = f"{component_id}.{action_id}"
+    if outcome is not True:
+        return _tool_error(
+            f"Component action {named} outcome UNKNOWN: the response carried no "
+            f"boolean 'success' (got {outcome!r}). This is not a success."
+        )
+    took = _milliseconds(response.get("durationMs"))
+    text = f"Component action {named} succeeded{took}."
+    text += _result_block(response.get("result"))
+    verification = _effect_verification_line(response.get("effectVerification"))
+    if verification is not None:
+        text += "\n" + verification
+    return _text(text)
+
+
+def _step_payload(data: Any) -> Any:
+    """What a batch step's answer says beyond its verdict.
+
+    An action step's answer is the action's response: its ``result`` is the
+    part the caller asked for. Anything else (a snapshot step's snapshot, a
+    failed action's ``failureDetails``) is quoted without the bookkeeping the
+    step's own line already carries.
+    """
+    if not isinstance(data, dict):
+        return data
+    if "result" in data:
+        return data["result"]
+    return {key: value for key, value in data.items() if key not in _STEP_BOOKKEEPING}
+
+
+def _batch_step_lines(entry: Any) -> list[str]:
+    """One batch step's line, and the answer it quotes."""
+    step = _as_dict(entry)
+    verdict = step.get("success")
+    label = step.get("label")
+    named = f' "{label}"' if isinstance(label, str) and label else ""
+    mark = "OK" if verdict is True else "FAILED" if verdict is False else "UNKNOWN"
+    line = f"  [{step.get('index', '?')}] {step.get('type', '?')}{named} {mark}"
+    reason = f"{_code_tag(step.get('code'))}{step.get('error') or ''}".strip()
+    if verdict is not True and reason:
+        line += f": {reason}"
+    line += f" ({step['durationMs']:.0f}ms)" if _number(step.get("durationMs")) else ""
+    lines = [line]
+    payload = _step_payload(step.get("data"))
+    if payload not in (None, "", [], {}):
+        quoted = json.dumps(payload, separators=(",", ":"), default=str)
+        lines.append(f"      {truncate_field(quoted, BATCH_STEP_DATA_LIMIT)}")
+    return lines
+
+
+def _batch_report(batch: dict[str, Any]) -> str:
+    """A batch's verdict line, then one entry per step that ran, in order.
+
+    Reads ui-bridge ``control/control-batch.ts`` ControlBatchResponse:
+    ``results`` holds the steps that ran, and a step after a failure under
+    stop-on-error did not run and is counted in ``skippedCount``. A count the
+    app did not send is ``unknown``, never a defaulted zero.
+    """
+    verdict = batch.get("success")
+    head = (
+        "succeeded"
+        if verdict is True
+        else "FAILED"
+        if verdict is False
+        else "outcome UNKNOWN"
+    )
+    lines = [
+        f"Batch {head}: {_count_or_unknown(batch.get('completed'))} of "
+        f"{_count_or_unknown(batch.get('total'))} steps ran "
+        f"({_count_or_unknown(batch.get('succeededCount'))} succeeded, "
+        f"{_count_or_unknown(batch.get('failedCount'))} failed, "
+        f"{_count_or_unknown(batch.get('skippedCount'))} not run)"
+        f"{_milliseconds(batch.get('durationMs'))}."
+    ]
+    for entry in _as_list(batch.get("results")):
+        lines.extend(_batch_step_lines(entry))
+    skipped = batch.get("skippedCount")
+    if _number(skipped) and skipped > 0:
+        lines.append(
+            f"  {skipped} step(s) not run: an earlier step failed and "
+            "stop_on_error stopped the batch."
+        )
+    return "\n".join(lines)
+
+
+def _batch_result(data: Any) -> ToolResult:
+    """sdk_control_batch's answer, read from the batch's own ``success``.
+
+    A failed batch arrives as a failed request whose ``data`` still holds the
+    body (``_batch_failure_text`` reports it), so what reaches here either says
+    ``success: true`` with its per-step ``results`` or says less, and a batch
+    whose steps cannot be read back is UNKNOWN, never a success.
+    """
+    batch = _as_dict(data)
+    verdict = batch.get("success")
+    if verdict is not True:
+        return _tool_error(
+            "Batch outcome UNKNOWN: the response carried no boolean 'success' "
+            f"(got {verdict!r}). This is not a success."
+        )
+    if not isinstance(batch.get("results"), list):
+        return _tool_error(
+            "Batch outcome UNKNOWN: the response carried no 'results' list, so "
+            "whether each step ran is not known. This is not a success."
+        )
+    return _text(_batch_report(batch))
+
+
+def _batch_failure_text(response: UIBridgeResponse) -> str:
+    """Why a batch call failed: the request's error, then the steps when it ran.
+
+    A batch that ran and failed answers its whole body (the steps that ran
+    before the failure) beside the error, and that body is what says which
+    step failed and what the ones before it did. A request that never reached
+    the batch has only the error.
+    """
+    failure = f"Error: {response.describe_error()}"
+    batch = _as_dict(response.data)
+    if not isinstance(batch.get("results"), list):
+        return failure
+    return f"{failure}\n{_batch_report(batch)}"
+
+
 # predicate_type -> the tool arguments it reads. Any other argument is refused,
 # so a wait never runs on a different condition than the caller asked for.
 _CHANGE_PREDICATE_ARGS: dict[str, frozenset[str]] = {
@@ -4014,6 +4205,176 @@ Accepts refs like @e1 from agent_mode snapshots.""",
         },
     ),
     types.Tool(
+        name="sdk_component_action",
+        description="""Invoke a registered ACTION on a component in the SDK app.
+
+A component declares its own actions. A Scene Bridge scene (component
+`scene:<sceneId>`) answers time.freeze, time.step, time.setWorldTime,
+time.resume, camera.set, pick and readback. Use sdk_components to find the
+component_id. A component or action the app does not know is refused.
+
+Returns the action's own answer: its result, its duration and, when
+verify_effect asked for it, the predicted-versus-observed effect verdict.
+A refused action is an error carrying the action's own code (for example
+time_not_frozen). To run several actions in order as one command, use
+sdk_control_batch.""",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "component_id": {
+                    "type": "string",
+                    "description": (
+                        "The component's registered ID "
+                        "(a Scene Bridge scene is 'scene:<sceneId>')"
+                    ),
+                },
+                "action_id": {
+                    "type": "string",
+                    "description": "The component action to run (e.g. 'camera.set')",
+                },
+                "params": {
+                    "type": "object",
+                    "description": (
+                        "The action's params, e.g. "
+                        '{"position": [0, 2, 5], "target": [0, 0, 0]} for camera.set'
+                    ),
+                },
+                "verify_effect": {
+                    "type": "boolean",
+                    "description": (
+                        "true: verify the action's predicted effect even where "
+                        "the app has verification off. false: skip it even where "
+                        "the action's own declaration would turn it on. Omitted: "
+                        "the app decides."
+                    ),
+                },
+                "timeout_ms": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": (
+                        "The action's own timeout in milliseconds: the app "
+                        "abandons the action when it elapses. Omitted: none."
+                    ),
+                },
+                "app_id": {
+                    "type": "string",
+                    "description": (
+                        "Dispatch to this registered app instead of the active "
+                        "SDK connection"
+                    ),
+                },
+            },
+            "required": ["component_id", "action_id"],
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="sdk_element_action",
+        description="""Run any action on an element in the SDK app by name.
+
+The generic form of sdk_click, sdk_type and the other per-verb tools: the
+action is a standard verb (click, type, ...) or a custom action the element's
+entity declares. A Scene Bridge entity is the element
+'scene:<sceneId>:<entityId>'.
+
+Returns the action's own result. Accepts refs like @e1 from agent_mode
+snapshots.""",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "element_id": {
+                    "type": "string",
+                    "description": "The element's registered ID or agent ref (@e1)",
+                },
+                "action": {
+                    "type": "string",
+                    "description": "The action to run: a standard verb or a custom action name",
+                },
+                "params": {
+                    "type": "object",
+                    "description": (
+                        'The action\'s params, e.g. {"text": "hello"} for type'
+                    ),
+                },
+            },
+            "required": ["element_id", "action"],
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="sdk_control_batch",
+        description="""Run an ordered batch of steps in the SDK app as one command.
+
+Each step is an action on an element, a wait, or a snapshot. The batch runs in
+the app without a round trip per step and answers with one entry per step that
+ran: its verdict, its timing and its own answer (an action's result).
+
+With stop_on_error (the default) the first failed step ends the batch, and the
+steps after it are reported as not run. A failed batch is an error that still
+lists every step that ran, so the steps before the failure stay readable.
+
+Step forms:
+  {"type": "action", "id": "<elementId>", "request": {"action": "<action>", "params": {...}}}
+  {"type": "wait", "ms": <milliseconds>}
+  {"type": "snapshot"}
+Give a step a "label" and it is echoed on its entry. Element ids are registered
+IDs (a Scene Bridge entity is 'scene:<sceneId>:<entityId>'); agent refs like @e1
+are not resolved inside steps.""",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "steps": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "type": {
+                                "type": "string",
+                                "description": "'action', 'wait' or 'snapshot'",
+                            },
+                            "label": {
+                                "type": "string",
+                                "description": "Echoed on the step's entry",
+                            },
+                            "id": {
+                                "type": "string",
+                                "description": (
+                                    "action step: the element's registered ID "
+                                    "('elementId' and 'element_id' are read too)"
+                                ),
+                            },
+                            "request": {
+                                "type": "object",
+                                "description": (
+                                    "action step: the action request, "
+                                    '{"action": "<action>", "params": {...}}'
+                                ),
+                            },
+                            "ms": {
+                                "type": "number",
+                                "description": (
+                                    "wait step: milliseconds to wait (the app "
+                                    "bounds a step and a whole batch to 60000)"
+                                ),
+                            },
+                        },
+                        "required": ["type"],
+                    },
+                    "description": "The steps, run in order",
+                },
+                "stop_on_error": {
+                    "type": "boolean",
+                    "description": (
+                        "Stop at the first failed step (default true). false "
+                        "runs every step whatever fails."
+                    ),
+                },
+            },
+            "required": ["steps"],
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
         name="sdk_ai_search",
         description="""Search for elements by natural language description.
 
@@ -7076,6 +7437,42 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             msg = f"Reset form for element: {element_id}"
             msg += format_action_error_info(response.data)
             return [types.TextContent(type="text", text=msg)]
+
+        elif name == "sdk_component_action":
+            component_id = arguments["component_id"]
+            action_id = arguments["action_id"]
+            response = await ui_client.sdk_component_action(
+                component_id,
+                action_id,
+                arguments.get("params"),
+                verify_effect=arguments.get("verify_effect"),
+                timeout_ms=arguments.get("timeout_ms"),
+                app_id=arguments.get("app_id"),
+            )
+            if not response.success:
+                return _error_result(response)
+            return _component_action_result(component_id, action_id, response.data)
+
+        elif name == "sdk_element_action":
+            element_id = ref_manager.resolve(arguments["element_id"])
+            action = arguments["action"]
+            response = await ui_client.sdk_element_action(
+                element_id, action, arguments.get("params")
+            )
+            if not response.success:
+                return _error_result(response)
+            msg = f"Executed action '{action}' on element: {element_id}"
+            msg += _result_block(_as_dict(response.data).get("result"))
+            msg += format_action_error_info(response.data)
+            return [types.TextContent(type="text", text=msg)]
+
+        elif name == "sdk_control_batch":
+            response = await ui_client.sdk_control_batch(
+                arguments["steps"], arguments.get("stop_on_error")
+            )
+            if not response.success:
+                return _tool_error(_batch_failure_text(response))
+            return _batch_result(response.data)
 
         elif name == "sdk_ai_search":
             text = arguments["text"]

@@ -1,0 +1,796 @@
+"""Component actions, generic element actions and batches, over an MCP session.
+
+A Scene Bridge scene is one component (``scene:<sceneId>``) whose actions
+(``time.freeze``, ``camera.set``, ``pick``, ``readback``) have no per-verb tool,
+and a flow over them is several calls in a row. These tests drive the three
+generic tools the way a client does and feed each the shapes the producers send
+(ui-bridge's ComponentActionResponse in ``control/types.ts``, its
+ControlBatchResponse in ``control/control-batch.ts``, and ``ui-bridge-scene``'s
+``SceneActionRefusal``):
+
+- an HTTP-transport app wraps the action's own answer, ``{success, data}``, and
+  a refusal rides inside a success envelope (``success: false`` in ``data``);
+- a WebSocket-transport app answers the action's own body BARE, with no
+  ``data`` key, which is how a Scene Bridge page answers.
+
+The ``result`` payloads below are illustrative: a tool prints what the app
+sent and reads none of its fields.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any
+
+import httpx
+import pytest
+
+import ui_bridge_mcp.server as server_mod
+from ui_bridge_mcp.client import UIBridgeClient, extract_code
+
+from .mcp_session import FakeRunner, answering, call, call_in_session, text
+
+
+def ok(data: Any) -> dict[str, Any]:
+    """A success envelope carrying ``data``."""
+    return {"success": True, "data": data}
+
+
+# Request paths as the fake runner reads them: percent-decoded.
+COMPONENT = "/ui-bridge/sdk/component/scene:main/action"
+FREEZE = f"{COMPONENT}/time.freeze"
+STEP = f"{COMPONENT}/time.step"
+CAMERA = f"{COMPONENT}/camera.set"
+PICK = f"{COMPONENT}/pick"
+BATCH = "/ui-bridge/sdk/control/batch"
+CUBE = "scene:main:cube-1"
+CUBE_ACTION = f"/ui-bridge/sdk/element/{CUBE}/action"
+
+FROZEN = {"frozen": True, "frame": 0, "worldTick": 0}
+CAMERA_SET = {"camera": {"position": [0, 2, 5], "target": [0, 0, 0], "fov": 50}}
+
+
+def acted(result: Any = None, **extra: Any) -> dict[str, Any]:
+    """A ``ComponentActionResponse`` / ``ActionResponse`` that succeeded."""
+    body: dict[str, Any] = {
+        "success": True,
+        "durationMs": 12.4,
+        "timestamp": 1_765_000_000_000,
+        **extra,
+    }
+    if result is not None:
+        body["result"] = result
+    return body
+
+
+def refused(code: str, message: str, **extra: Any) -> dict[str, Any]:
+    """An action a handler refused with a typed throw (``SceneActionRefusal``)."""
+    return {
+        "success": False,
+        "error": message,
+        "code": code,
+        "failureDetails": {"errorCode": "UB-ACTION-FAILED", "message": message},
+        "durationMs": 1.2,
+        "timestamp": 1_765_000_000_000,
+        **extra,
+    }
+
+
+def step_result(
+    index: int, kind: str, success: bool, data: Any = None, **extra: Any
+) -> dict[str, Any]:
+    """One entry of a ``ControlBatchResponse``'s ``results``."""
+    entry: dict[str, Any] = {
+        "index": index,
+        "type": kind,
+        "success": success,
+        "durationMs": 3.2,
+        **extra,
+    }
+    if data is not None:
+        entry["data"] = data
+    return entry
+
+
+def batch_body(
+    results: list[dict[str, Any]], total: int, **extra: Any
+) -> dict[str, Any]:
+    """A ``ControlBatchResponse``; the verdict is the steps' unless ``extra`` says."""
+    failed = sum(1 for r in results if r["success"] is False)
+    body: dict[str, Any] = {
+        "success": failed == 0 and len(results) == total,
+        "results": results,
+        "completed": len(results),
+        "total": total,
+        "succeededCount": len(results) - failed,
+        "failedCount": failed,
+        "skippedCount": total - len(results),
+        "durationMs": 41.0,
+        **extra,
+    }
+    return body
+
+
+def action_step(label: str, action: str, **params: Any) -> dict[str, Any]:
+    """An action step on the scene component, in the canonical ``request`` form."""
+    request: dict[str, Any] = {"action": action}
+    if params:
+        request["params"] = params
+    return {"type": "action", "label": label, "id": "scene:main", "request": request}
+
+
+STEPS = [
+    action_step("freeze", "time.freeze"),
+    action_step("step", "time.step", n=1),
+    {"type": "snapshot", "label": "after"},
+]
+
+
+# =============================================================================
+# sdk_component_action
+# =============================================================================
+
+
+def test_component_action_posts_the_route_and_returns_the_actions_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = answering(monkeypatch, {CAMERA: ok(acted(CAMERA_SET))})
+    params = {"position": [0, 2, 5], "target": [0, 0, 0]}
+    result = call(
+        "sdk_component_action",
+        {"component_id": "scene:main", "action_id": "camera.set", "params": params},
+    )
+    assert result.isError is False
+    # The id is one quoted path segment, the action another.
+    assert runner.targets == ["/ui-bridge/sdk/component/scene%3Amain/action/camera.set"]
+    assert runner.bodies(CAMERA) == [{"params": params}]
+    answer = text(result)
+    assert answer.startswith(
+        "Component action scene:main.camera.set succeeded in 12ms."
+    )
+    assert '"position": [' in answer
+    assert '"fov": 50' in answer
+
+
+def test_component_action_refusal_is_lifted_to_an_error_with_its_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refusal rides inside a success envelope: ``{success: true, data: {success: false}}``."""
+    refusal = refused("time_not_frozen", "freeze the scene before stepping it")
+    answering(monkeypatch, {STEP: ok(refusal)})
+    result = call(
+        "sdk_component_action",
+        {"component_id": "scene:main", "action_id": "time.step", "params": {"n": 1}},
+    )
+    assert result.isError is True
+    assert text(result) == (
+        "Error: [code=time_not_frozen status=200] freeze the scene before stepping it"
+    )
+
+
+def test_a_websocket_apps_bare_answer_keeps_its_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The answer has no ``data`` key; the result must not be lost with it."""
+    answering(monkeypatch, {FREEZE: acted(FROZEN)})
+    result = call(
+        "sdk_component_action",
+        {"component_id": "scene:main", "action_id": "time.freeze"},
+    )
+    assert result.isError is False
+    answer = text(result)
+    assert answer.startswith(
+        "Component action scene:main.time.freeze succeeded in 12ms."
+    )
+    assert '"frozen": true' in answer
+
+
+def test_a_websocket_apps_bare_refusal_is_an_error_with_its_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answering(monkeypatch, {STEP: refused("time_not_frozen", "freeze it first")})
+    result = call(
+        "sdk_component_action",
+        {"component_id": "scene:main", "action_id": "time.step", "params": {"n": 1}},
+    )
+    assert result.isError is True
+    assert text(result) == "Error: [code=time_not_frozen status=200] freeze it first"
+
+
+def test_a_bare_body_with_no_verdict_is_still_a_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reading a bare outcome never turns an answer with no ``success`` into one."""
+    answering(monkeypatch, {FREEZE: {"result": FROZEN}})
+    result = call(
+        "sdk_component_action",
+        {"component_id": "scene:main", "action_id": "time.freeze"},
+    )
+    assert result.isError is True
+    assert text(result).startswith("Error: [code=producer_failed status=200]")
+
+
+def test_an_answer_with_no_verdict_inside_the_envelope_is_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answering(monkeypatch, {FREEZE: ok({})})
+    result = call(
+        "sdk_component_action",
+        {"component_id": "scene:main", "action_id": "time.freeze"},
+    )
+    assert result.isError is True
+    assert text(result).startswith(
+        "Component action scene:main.time.freeze outcome UNKNOWN"
+    )
+
+
+def test_an_unknown_action_carries_the_canonical_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The executor's refusal has no top-level ``code``; its ``UB-*`` is in ``failureDetails``."""
+    unknown = {
+        "success": False,
+        "error": "Action not found: spin",
+        "failureDetails": {"errorCode": "UB-UNSUPPORTED-ACTION"},
+        "durationMs": 0.5,
+        "timestamp": 1_765_000_000_000,
+    }
+    answering(monkeypatch, {f"{COMPONENT}/spin": ok(unknown)})
+    result = call(
+        "sdk_component_action", {"component_id": "scene:main", "action_id": "spin"}
+    )
+    assert result.isError is True
+    assert (
+        text(result)
+        == "Error: [code=UB-UNSUPPORTED-ACTION status=200] Action not found: spin"
+    )
+
+
+def test_the_handlers_own_code_wins_over_the_canonical_one() -> None:
+    assert extract_code(refused("time_not_frozen", "x")) == "time_not_frozen"
+    assert extract_code({"failureDetails": {"errorCode": "UB-ELEM-NOT-FOUND"}}) == (
+        "UB-ELEM-NOT-FOUND"
+    )
+    assert extract_code({"failureDetails": "not an object"}) is None
+
+
+def test_no_params_still_sends_a_json_object(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The runner's body extractor refuses a request with no JSON body at all."""
+    runner = answering(monkeypatch, {FREEZE: ok(acted(FROZEN))})
+    call(
+        "sdk_component_action",
+        {"component_id": "scene:main", "action_id": "time.freeze"},
+    )
+    assert runner.bodies(FREEZE) == [{}]
+
+
+def test_app_id_rides_the_query_and_not_the_body(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = answering(monkeypatch, {PICK: ok(acted({"entityId": CUBE}))})
+    result = call(
+        "sdk_component_action",
+        {
+            "component_id": "scene:main",
+            "action_id": "pick",
+            "params": {"x": 40, "y": 60},
+            "app_id": "scene bridge",
+        },
+    )
+    assert result.isError is False
+    assert runner.targets == [
+        "/ui-bridge/sdk/component/scene%3Amain/action/pick?app_id=scene%20bridge"
+    ]
+    assert runner.bodies(PICK) == [{"params": {"x": 40, "y": 60}}]
+
+
+def test_verify_effect_and_timeout_are_sent_where_the_app_reads_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    verification = {
+        "outcome": "Confirmed",
+        "cause": "causal",
+        "containment": {
+            "predictedSubsetObserved": True,
+            "observedSubsetPredicted": False,
+            "activeNegation": False,
+            "coverage": 0.75,
+        },
+        "durationMs": 40,
+    }
+    runner = answering(
+        monkeypatch, {CAMERA: ok(acted(CAMERA_SET, effectVerification=verification))}
+    )
+    result = call(
+        "sdk_component_action",
+        {
+            "component_id": "scene:main",
+            "action_id": "camera.set",
+            "params": {"position": [0, 2, 5], "target": [0, 0, 0]},
+            "verify_effect": True,
+            "timeout_ms": 60000,
+        },
+    )
+    assert result.isError is False
+    assert runner.bodies(CAMERA) == [
+        {
+            "params": {"position": [0, 2, 5], "target": [0, 0, 0]},
+            "verifyEffect": True,
+            "timeoutMs": 60000,
+        }
+    ]
+    # The HTTP call outlasts the action's own timeout: the app's timeout
+    # answer is not cut off as a transport failure.
+    assert runner.read_timeouts == [70.0]
+    assert text(result).endswith(
+        "Effect verification: Confirmed (cause: causal; every predicted change "
+        "observed: yes; every observed change predicted: no; coverage: 0.75)"
+    )
+
+
+def test_verify_effect_false_is_sent_not_dropped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``false`` turns off a verification the action's declaration would turn on."""
+    runner = answering(monkeypatch, {FREEZE: ok(acted(FROZEN))})
+    call(
+        "sdk_component_action",
+        {
+            "component_id": "scene:main",
+            "action_id": "time.freeze",
+            "verify_effect": False,
+        },
+    )
+    assert runner.bodies(FREEZE) == [{"verifyEffect": False}]
+    assert runner.read_timeouts == [30.0]
+
+
+def test_a_misspelled_argument_is_refused_before_anything_is_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``verifyEffect`` is the wire name; the tool's is ``verify_effect``."""
+    runner = answering(monkeypatch, {FREEZE: ok(acted(FROZEN))})
+    result = call(
+        "sdk_component_action",
+        {
+            "component_id": "scene:main",
+            "action_id": "time.freeze",
+            "verifyEffect": True,
+        },
+    )
+    assert result.isError is True
+    assert "verifyEffect" in text(result)
+    assert runner.requests == []
+
+
+# =============================================================================
+# sdk_element_action
+# =============================================================================
+
+
+def test_element_action_runs_a_custom_action_by_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = answering(monkeypatch, {CUBE_ACTION: ok(acted({"spun": 2}))})
+    result = call(
+        "sdk_element_action",
+        {"element_id": CUBE, "action": "spin", "params": {"speed": 2}},
+    )
+    assert result.isError is False
+    assert runner.bodies(CUBE_ACTION) == [{"action": "spin", "params": {"speed": 2}}]
+    assert text(result).startswith(
+        f"Executed action 'spin' on element: {CUBE}\nResult:"
+    )
+    assert '"spun": 2' in text(result)
+
+
+def test_element_action_over_a_websocket_app_keeps_its_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answering(monkeypatch, {CUBE_ACTION: acted({"spun": 2})})
+    result = call("sdk_element_action", {"element_id": CUBE, "action": "spin"})
+    assert result.isError is False
+    assert '"spun": 2' in text(result)
+
+
+def test_element_action_failure_keeps_the_apps_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answering(
+        monkeypatch, {CUBE_ACTION: ok(refused("entity_frozen", "the cube is pinned"))}
+    )
+    result = call("sdk_element_action", {"element_id": CUBE, "action": "spin"})
+    assert result.isError is True
+    assert text(result) == "Error: [code=entity_frozen status=200] the cube is pinned"
+
+
+def test_element_id_is_quoted_into_one_path_segment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An entity id is the app's own string: ``/``, ``?`` and ``#`` must not split the route."""
+    entity = "scene:main:rig/arm?left#2 b"
+    runner = answering(
+        monkeypatch, {f"/ui-bridge/sdk/element/{entity}/action": ok(acted())}
+    )
+    result = call("sdk_element_action", {"element_id": entity, "action": "spin"})
+    assert result.isError is False
+    assert runner.targets == [
+        "/ui-bridge/sdk/element/scene%3Amain%3Arig%2Farm%3Fleft%232%20b/action"
+    ]
+
+
+def test_agent_ref_resolves_to_the_registered_element(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    refs = server_mod.RefManager()
+    ref = refs.assign(CUBE)
+    monkeypatch.setattr(server_mod, "ref_manager", refs)
+    runner = answering(monkeypatch, {CUBE_ACTION: ok(acted())})
+    result = call("sdk_element_action", {"element_id": ref, "action": "spin"})
+    assert result.isError is False
+    assert runner.bodies(CUBE_ACTION) == [{"action": "spin"}]
+
+
+# =============================================================================
+# sdk_control_batch
+# =============================================================================
+
+
+def test_batch_runs_the_steps_as_one_command_and_reports_each(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    results = [
+        step_result(0, "action", True, acted(FROZEN), label="freeze"),
+        step_result(1, "action", True, acted({"frame": 1}), label="step"),
+        step_result(2, "snapshot", True, {"scenes": []}, label="after"),
+    ]
+    runner = answering(monkeypatch, {BATCH: ok(batch_body(results, 3))})
+    result = call("sdk_control_batch", {"steps": STEPS})
+    assert result.isError is False
+    # The canonical key, so the runner can record the elements acted on; no
+    # stop flag is sent when the caller gave none.
+    assert runner.bodies(BATCH) == [{"actions": STEPS}]
+    assert text(result) == "\n".join(
+        [
+            "Batch succeeded: 3 of 3 steps ran (3 succeeded, 0 failed, 0 not run) in 41ms.",
+            '  [0] action "freeze" OK (3ms)',
+            '      {"frozen":true,"frame":0,"worldTick":0}',
+            '  [1] action "step" OK (3ms)',
+            '      {"frame":1}',
+            '  [2] snapshot "after" OK (3ms)',
+            '      {"scenes":[]}',
+        ]
+    )
+
+
+def test_batch_stop_on_error_false_is_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    results = [step_result(0, "snapshot", True)]
+    runner = answering(monkeypatch, {BATCH: ok(batch_body(results, 1))})
+    call("sdk_control_batch", {"steps": [{"type": "snapshot"}], "stop_on_error": False})
+    assert runner.bodies(BATCH) == [
+        {"actions": [{"type": "snapshot"}], "stop_on_error": False}
+    ]
+
+
+def test_batch_with_a_refused_middle_step_is_an_error_that_lists_the_steps_that_ran(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Step 1 is refused and stop-on-error leaves step 2 unrun.
+
+    A failed batch is a returned ``success: false`` that keeps every step result
+    under ``data`` (``control-batch.ts``); the error must carry them, because
+    they are what says which step failed and what the ones before it did.
+    """
+    results = [
+        step_result(0, "action", True, acted(FROZEN), label="freeze"),
+        step_result(
+            1,
+            "action",
+            False,
+            refused("time_not_frozen", "freeze the scene before stepping it"),
+            label="step",
+            error="freeze the scene before stepping it",
+            code="time_not_frozen",
+        ),
+    ]
+    failed = {
+        "success": False,
+        "error": "controlBatch step 1 failed: freeze the scene before stepping it",
+        "code": "time_not_frozen",
+        "data": batch_body(
+            results,
+            3,
+            error="controlBatch step 1 failed: freeze the scene before stepping it",
+            code="time_not_frozen",
+        ),
+    }
+    answering(monkeypatch, {BATCH: failed})
+    result = call("sdk_control_batch", {"steps": STEPS})
+    assert result.isError is True
+    assert text(result) == "\n".join(
+        [
+            "Error: [code=time_not_frozen status=200] controlBatch step 1 failed: "
+            "freeze the scene before stepping it",
+            "Batch FAILED: 2 of 3 steps ran (1 succeeded, 1 failed, 1 not run) in 41ms.",
+            '  [0] action "freeze" OK (3ms)',
+            '      {"frozen":true,"frame":0,"worldTick":0}',
+            '  [1] action "step" FAILED: [code=time_not_frozen] freeze the scene '
+            "before stepping it (3ms)",
+            '      {"failureDetails":{"errorCode":"UB-ACTION-FAILED","message":'
+            '"freeze the scene before stepping it"}}',
+            "  1 step(s) not run: an earlier step failed and stop_on_error stopped "
+            "the batch.",
+        ]
+    )
+
+
+def test_a_websocket_apps_bare_batch_keeps_its_steps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    results = [step_result(0, "action", True, acted(FROZEN), label="freeze")]
+    answering(monkeypatch, {BATCH: batch_body(results, 1)})
+    result = call("sdk_control_batch", {"steps": STEPS[:1]})
+    assert result.isError is False
+    assert text(result).startswith("Batch succeeded: 1 of 1 steps ran")
+    assert '[0] action "freeze" OK' in text(result)
+    assert '{"frozen":true' in text(result)
+
+
+def test_a_websocket_apps_bare_failed_batch_keeps_its_steps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    results = [
+        step_result(
+            0,
+            "action",
+            False,
+            refused("invalid_params", "bad n"),
+            code="invalid_params",
+            error="bad n",
+        )
+    ]
+    bare = batch_body(
+        results,
+        2,
+        error="controlBatch step 0 failed: bad n",
+        code="invalid_params",
+    )
+    answering(monkeypatch, {BATCH: bare})
+    result = call("sdk_control_batch", {"steps": STEPS[:2]})
+    assert result.isError is True
+    answer = text(result)
+    assert answer.startswith(
+        "Error: [code=invalid_params status=200] controlBatch step 0"
+    )
+    assert "Batch FAILED: 1 of 2 steps ran (0 succeeded, 1 failed, 1 not run)" in answer
+    assert "  [0] action FAILED: [code=invalid_params] bad n (3ms)" in answer
+
+
+def test_a_batch_the_app_refused_outright_has_no_steps_to_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    refusal = {
+        "success": False,
+        "error": 'controlBatch request refused: carries no "actions" array',
+        "code": "INVALID_REQUEST",
+    }
+    answering(monkeypatch, {BATCH: refusal})
+    result = call("sdk_control_batch", {"steps": []})
+    assert result.isError is True
+    assert text(result) == (
+        "Error: [code=INVALID_REQUEST status=200] controlBatch request refused: "
+        'carries no "actions" array'
+    )
+
+
+def test_a_batch_answer_with_no_verdict_is_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answering(monkeypatch, {BATCH: ok({})})
+    result = call("sdk_control_batch", {"steps": [{"type": "snapshot"}]})
+    assert result.isError is True
+    assert text(result).startswith(
+        "Batch outcome UNKNOWN: the response carried no boolean"
+    )
+
+
+def test_a_batch_answer_with_no_results_is_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answering(monkeypatch, {BATCH: ok({"success": True})})
+    result = call("sdk_control_batch", {"steps": [{"type": "snapshot"}]})
+    assert result.isError is True
+    assert text(result).startswith(
+        "Batch outcome UNKNOWN: the response carried no 'results'"
+    )
+
+
+def test_the_http_timeout_outlasts_the_waits_a_batch_plans(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waits = [{"type": "wait", "ms": 20000}, {"type": "wait", "ms": 25000}]
+    results = [step_result(0, "wait", True), step_result(1, "wait", True)]
+    runner = answering(monkeypatch, {BATCH: ok(batch_body(results, 2))})
+    call("sdk_control_batch", {"steps": waits})
+    assert runner.read_timeouts == [55.0]
+
+
+def test_a_steps_answer_is_clipped_with_its_real_length(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    big = {"samples": list(range(2000))}
+    total = len(json.dumps(big, separators=(",", ":")))
+    assert total > server_mod.BATCH_STEP_DATA_LIMIT
+    results = [step_result(0, "action", True, acted(big))]
+    answering(monkeypatch, {BATCH: ok(batch_body(results, 1))})
+    answer = text(call("sdk_control_batch", {"steps": STEPS[:1]}))
+    quoted = answer.splitlines()[2].strip()
+    assert quoted.startswith('{"samples":[0,1,2,')
+    assert quoted.endswith(f"... [{total} chars total]")
+    assert len(quoted) < server_mod.BATCH_STEP_DATA_LIMIT + 50
+
+
+# =============================================================================
+# The flow, over one session
+# =============================================================================
+
+
+def test_a_scene_flow_over_one_session_shows_each_answer_and_each_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """freeze, set the camera, a refused step, then a batch with a refused middle step."""
+    refusal = refused("time_not_frozen", "freeze the scene before stepping it")
+    batch_results = [
+        step_result(
+            0,
+            "action",
+            True,
+            acted({"sha256": "ab12", "differs": True}),
+            label="readback",
+        ),
+        step_result(
+            1,
+            "action",
+            False,
+            refusal,
+            label="step",
+            error="freeze the scene before stepping it",
+            code="time_not_frozen",
+        ),
+    ]
+    runner = answering(
+        monkeypatch,
+        {
+            FREEZE: ok(acted(FROZEN)),
+            CAMERA: ok(acted(CAMERA_SET)),
+            STEP: ok(refusal),
+            BATCH: {
+                "success": False,
+                "error": "controlBatch step 1 failed: freeze the scene before stepping it",
+                "code": "time_not_frozen",
+                "data": batch_body(batch_results, 3),
+            },
+        },
+    )
+    frozen, camera, stepped, batch = call_in_session(
+        [
+            (
+                "sdk_component_action",
+                {"component_id": "scene:main", "action_id": "time.freeze"},
+            ),
+            (
+                "sdk_component_action",
+                {
+                    "component_id": "scene:main",
+                    "action_id": "camera.set",
+                    "params": {"position": [0, 2, 5], "target": [0, 0, 0]},
+                },
+            ),
+            (
+                "sdk_component_action",
+                {
+                    "component_id": "scene:main",
+                    "action_id": "time.step",
+                    "params": {"n": 1},
+                },
+            ),
+            ("sdk_control_batch", {"steps": STEPS}),
+        ]
+    )
+
+    assert [(m, p) for (m, p, _b) in runner.requests] == [
+        ("POST", FREEZE),
+        ("POST", CAMERA),
+        ("POST", STEP),
+        ("POST", BATCH),
+    ]
+    # The action's own answer.
+    assert frozen.isError is False
+    assert '"frozen": true' in text(frozen)
+    assert camera.isError is False
+    assert '"fov": 50' in text(camera)
+    # The refusal, lifted to an error carrying the action's own code.
+    assert stepped.isError is True
+    assert text(stepped).startswith("Error: [code=time_not_frozen status=200]")
+    # The batch: the step that ran, the refused middle step, the one not run.
+    assert batch.isError is True
+    answer = text(batch)
+    assert "Batch FAILED: 2 of 3 steps ran (1 succeeded, 1 failed, 1 not run)" in answer
+    assert '[0] action "readback" OK' in answer
+    assert '"sha256":"ab12"' in answer
+    assert '[1] action "step" FAILED: [code=time_not_frozen]' in answer
+    assert "1 step(s) not run" in answer
+
+
+# =============================================================================
+# The declarations
+# =============================================================================
+
+
+@pytest.mark.parametrize(
+    ("name", "required"),
+    [
+        ("sdk_component_action", ["component_id", "action_id"]),
+        ("sdk_element_action", ["element_id", "action"]),
+        ("sdk_control_batch", ["steps"]),
+    ],
+)
+def test_the_tool_is_listed_and_refuses_arguments_it_does_not_read(
+    name: str, required: list[str]
+) -> None:
+    tool = next(t for t in asyncio.run(server_mod.list_tools()) if t.name == name)
+    assert tool.inputSchema["required"] == required
+    assert tool.inputSchema["additionalProperties"] is False
+    assert set(required) <= set(tool.inputSchema["properties"])
+
+
+# =============================================================================
+# The client, beneath the tools
+# =============================================================================
+
+
+def _client_over(runner: FakeRunner) -> UIBridgeClient:
+    client = UIBridgeClient(host="127.0.0.1", port=1)
+    client._client = httpx.AsyncClient(transport=httpx.MockTransport(runner))
+    return client
+
+
+def test_client_component_action_sends_only_what_it_was_given() -> None:
+    runner = FakeRunner({FREEZE: ok(acted(FROZEN))})
+    client = _client_over(runner)
+
+    async def go() -> Any:
+        try:
+            return await client.sdk_component_action("scene:main", "time.freeze")
+        finally:
+            await client.close()
+
+    response = asyncio.run(go())
+    assert response.success is True
+    assert response.data == acted(FROZEN)
+    assert runner.bodies(FREEZE) == [{}]
+    assert runner.targets == [
+        "/ui-bridge/sdk/component/scene%3Amain/action/time.freeze"
+    ]
+
+
+def test_client_control_batch_keeps_a_failed_batchs_body() -> None:
+    results = [step_result(0, "action", False, error="x", code="invalid_params")]
+    runner = FakeRunner(
+        {BATCH: batch_body(results, 2, error="x", code="invalid_params")}
+    )
+    client = _client_over(runner)
+
+    async def go() -> Any:
+        try:
+            return await client.sdk_control_batch([{"type": "snapshot"}] * 2)
+        finally:
+            await client.close()
+
+    response = asyncio.run(go())
+    assert response.success is False
+    assert response.code == "invalid_params"
+    assert response.data is not None
+    assert response.data["results"] == results
+    assert response.data["skippedCount"] == 1
