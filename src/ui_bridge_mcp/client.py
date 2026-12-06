@@ -364,7 +364,8 @@ def render_next_action(value: Any) -> str | None:
       (``"RESNAPSHOT"``) or a one-key object (``{"RETRY_AFTER_MS": 1000}``) —
       rendered verbatim, unmapped, so the reader sees what the runner said.
 
-    Returns ``None`` for an absent or empty value. Any other shape is
+    Returns ``None`` for an absent or empty value, including a ``NextAction``
+    whose ``kind`` is empty and which carries nothing else. Any other shape is
     compacted as JSON rather than dropped.
     """
     if value is None or value == "" or value == {}:
@@ -380,7 +381,8 @@ def render_next_action(value: Any) -> str | None:
         for key, extra in value.items():
             if key not in ("kind", "target", "retry_after_s") and extra is not None:
                 parts.append(f"{key}={_compact(extra)}")
-        return _compact(" ".join(parts))
+        # An empty kind with nothing beside it says nothing: no "next: " line.
+        return _compact(" ".join(part for part in parts if part)) or None
     if isinstance(value, dict) and len(value) == 1:
         ((name, arg),) = value.items()
         return _compact(f"{name} {_compact(arg)}")
@@ -390,6 +392,8 @@ def render_next_action(value: Any) -> str | None:
 _REFUSAL_RENDERED_KEYS = frozenset(
     {"code", "discriminator", "next_action", "detail", "glossary_terms"}
 )
+# A refusal, or a refusal field, holding one of these says nothing: no line.
+_EMPTY_VALUES: tuple[Any, ...] = (None, "", [], {})
 # Present on every refusal and not something a reader acts on.
 _REFUSAL_SILENT_KEYS = frozenset({"observed_at", "source"})
 
@@ -407,9 +411,10 @@ def render_refusal(refusal: Any) -> list[str]:
     line rather than dropped. A body without a refusal (every runner predating
     qontinui-runner#3131), or with an empty one, contributes nothing; one with
     no ``code``, or that is not an object, is compacted whole rather than given
-    an invented headline.
+    an invented headline. A ``detail`` or ``glossary_terms`` of the wrong
+    type is echoed compacted rather than dropped.
     """
-    if refusal is None or refusal == "" or refusal == {}:
+    if refusal in _EMPTY_VALUES:
         return []
     code = _str_field(refusal, "code")
     if not isinstance(refusal, dict) or code is None:
@@ -420,20 +425,28 @@ def render_refusal(refusal: Any) -> list[str]:
     next_action = render_next_action(refusal.get("next_action"))
     if next_action is not None:
         lines.append(f"next: {next_action}")
-    detail = _str_field(refusal, "detail")
-    if detail is not None:
+    # A wrongly typed detail or glossary_terms is echoed compacted rather than
+    # dropped: the reader sees what the runner sent.
+    detail = refusal.get("detail")
+    if detail not in _EMPTY_VALUES:
         lines.append(f"refusal detail: {_compact(detail)}")
     terms = refusal.get("glossary_terms")
     if isinstance(terms, list):
-        names = [t for t in terms if isinstance(t, str) and t]
+        names = [
+            term if isinstance(term, str) else _compact(term)
+            for term in terms
+            if term not in _EMPTY_VALUES
+        ]
         if names:
             lines.append(f"glossary: {_compact(', '.join(names))}")
+    elif terms not in _EMPTY_VALUES:
+        lines.append(f"glossary: {_compact(terms)}")
     extras = {
         key: value
         for key, value in refusal.items()
         if key not in _REFUSAL_RENDERED_KEYS
         and key not in _REFUSAL_SILENT_KEYS
-        and value not in (None, "", [], {})
+        and value not in _EMPTY_VALUES
     }
     if extras:
         lines.append(f"refusal extra: {_compact(extras)}")

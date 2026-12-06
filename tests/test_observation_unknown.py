@@ -728,11 +728,55 @@ def test_error_detail_code_wins_over_refusal_code() -> None:
             },
             ["refusal: c", "next: none_terminal", "glossary: term"],
         ),
+        # Follow-up f918b7b7: an empty list says nothing, an empty kind adds
+        # no blank "next:" line, and a wrongly typed detail or glossary_terms
+        # is echoed rather than dropped.
+        ([], []),
+        ({"code": "c", "next_action": {"kind": ""}}, ["refusal: c"]),
+        (
+            {"code": "c", "next_action": {"kind": "", "target": "t"}},
+            ["refusal: c", "next: target=t"],
+        ),
+        (
+            {"code": "c", "detail": {"why": 1}, "glossary_terms": "snapshot"},
+            ["refusal: c", 'refusal detail: {"why":1}', "glossary: snapshot"],
+        ),
+        (
+            {"code": "c", "glossary_terms": ["term", 7, {"t": 1}]},
+            ["refusal: c", 'glossary: term, 7, {"t":1}'],
+        ),
     ],
 )
 def test_degenerate_refusals_render_no_noise(refusal: Any, rendered: list[str]) -> None:
     body = {"error": "x", "refusal": refusal, "error_detail": {"recovery": ""}}
     assert render_body_error(body, "").splitlines() == ["x", *rendered]
+
+
+def test_a_tool_failure_carries_the_refusal_lines(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """End to end: a runner refusal reaches the tool's text through call_tool."""
+    body = {
+        "success": False,
+        "error": "Element 'btn-sav' not found",
+        "refusal": {
+            "code": "element_not_found",
+            "discriminator": "btn-sav",
+            "next_action": {"kind": "resnapshot"},
+            "glossary_terms": ["snapshot"],
+            "detail": "no element with id btn-sav",
+        },
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(422, json=body)
+
+    monkeypatch.setattr(server_mod, "client", _mocked(monkeypatch, handler))
+    lines = _call_tool("ui_snapshot", {}).splitlines()
+    assert "refusal: element_not_found (btn-sav)" in lines
+    assert "next: resnapshot" in lines
+    assert "refusal detail: no element with id btn-sav" in lines
+    assert "glossary: snapshot" in lines
 
 
 def test_refusal_code_is_the_code_when_no_other_field_carries_one(
