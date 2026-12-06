@@ -734,3 +734,27 @@ def test_drag_schema_declares_the_points(tool: str) -> None:
         for word in words:
             assert word in description, (arg, word)
 
+
+SDK_NOTE_WORDS = ("0.78.0", "older SDK", "not where it landed")
+
+
+@pytest.mark.parametrize(
+    "tool", [*EIGHT, "ui_execute_with_diff", "sdk_execute_with_diff"]
+)
+def test_every_pointer_argument_says_an_older_sdk_may_not_act_on_it(tool: str) -> None:
+    """An older SDK accepts a pointer argument without refusing it, so each one's
+    description says so rather than implying it lands."""
+    properties = _schema(tool)["properties"]
+    declared = [arg for arg in POINTER_ARG_NAMES if arg in properties]
+    assert declared
+    for arg in declared:
+        for word in SDK_NOTE_WORDS:
+            assert word in properties[arg]["description"], (tool, arg, word)
+
+
+@pytest.mark.parametrize("tool", sorted(DRAG_TOOLS))
+def test_drag_points_carry_no_sdk_release_note(tool: str) -> None:
+    """The drag points are read by today's SDK, so they carry no release note."""
+    properties = _schema(tool)["properties"]
+    for arg in ("source_offset", "target_offset", "target_position"):
+        assert "0.78.0" not in properties[arg]["description"], arg

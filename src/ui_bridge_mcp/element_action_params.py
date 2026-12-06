@@ -31,9 +31,15 @@ from typing import Any
 # -----------------------------------------------------------------------------
 
 # Each SDK verb that reads a pointer argument, mapped to the MCP argument names
-# it reads (ui-bridge ``control/pointer-input.ts`` ``primaryClick`` and the
-# executor's performClick / performDoubleClick / performHoverClick /
-# performForcedHover / performRightClick / performMiddleClick). click,
+# it reads. Read from the ui-bridge SDK half of this change (plan
+# 2026-12-06-ui-bridge-positioned-click-never-reaches-a-canvas-handler, commit
+# 74ccc51b: ``control/pointer-input.ts`` ``primaryClick`` and the executor's
+# performClick / performDoubleClick / performHoverClick / performForcedHover /
+# performRightClick / performMiddleClick), which is not yet on ui-bridge main;
+# the built-in roster below is read from ui-bridge main c4d413bb (0.77.0). On
+# 0.77.0 only the right and middle clicks honour the point, and a click's press
+# and release do; count, hold and a hover's point are ignored, never refused
+# (SDK_NOTE). click,
 # doubleClick and hoverClick share one primary-click sequence that reads the
 # point, the count and the hold; doubleClick forces the count to 2. The right
 # and middle clicks and hover read the point only.
@@ -64,6 +70,15 @@ _POINT_PURPOSE: dict[str, str] = {
 }
 
 
+# Appended to every pointer argument's description: an older SDK accepts the
+# argument without refusing it, so a caller must not read success as landing.
+SDK_NOTE = (
+    " Honoured from the ui-bridge SDK release with positioned primary clicks "
+    "(planned as 0.78.0); an older SDK accepts it without refusing and may not "
+    "act on it, so the reply names what was sent, not where it landed."
+)
+
+
 def _point_schema(description: str) -> dict[str, Any]:
     """An ``{x, y}`` point: two numbers, both required, nothing else."""
     return {
@@ -80,7 +95,7 @@ def _position_description(purpose: str) -> str:
         f"The point on the element {purpose}, in CSS px from the element's "
         "border-box top-left corner: x to the right, y down. Element-relative, "
         "not viewport or screenshot coordinates. Omit it to aim at the "
-        "element's centre. Sent unchanged as params.position."
+        "element's centre. Sent unchanged as params.position." + SDK_NOTE
     )
 
 
@@ -121,7 +136,7 @@ def _arg_schema(arg: str, verb: str | None) -> dict[str, Any]:
                 " Read by click and hoverClick (doubleClick always sends 2). "
                 "Refused on every other built-in."
             )
-        return {"type": "integer", "minimum": 1, "description": description}
+        return {"type": "integer", "minimum": 1, "description": description + SDK_NOTE}
     if arg == "hold_duration":
         description = HOLD_DURATION_DESCRIPTION
         if verb is None:
@@ -129,7 +144,7 @@ def _arg_schema(arg: str, verb: str | None) -> dict[str, Any]:
                 " Read by click, hoverClick and doubleClick. Refused on every "
                 "other built-in."
             )
-        return {"type": "integer", "minimum": 0, "description": description}
+        return {"type": "integer", "minimum": 0, "description": description + SDK_NOTE}
     raise KeyError(arg)
 
 
