@@ -345,6 +345,11 @@ def _compact(value: Any, limit: int = FIELD_LIMIT) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "\u2026"
 
 
+# A refusal, a refusal field or a recovery value holding one of these says
+# nothing: it adds no line.
+_EMPTY_VALUES: tuple[Any, ...] = (None, "", [], {})
+
+
 def render_next_action(value: Any) -> str | None:
     """One-line rendering of a recovery value, in either runner wire shape.
 
@@ -368,7 +373,7 @@ def render_next_action(value: Any) -> str | None:
     whose ``kind`` is empty and which carries nothing else. Any other shape is
     compacted as JSON rather than dropped.
     """
-    if value is None or value == "" or value == {}:
+    if value in _EMPTY_VALUES:
         return None
     if isinstance(value, dict) and isinstance(value.get("kind"), str):
         kind = value["kind"]
@@ -392,8 +397,6 @@ def render_next_action(value: Any) -> str | None:
 _REFUSAL_RENDERED_KEYS = frozenset(
     {"code", "discriminator", "next_action", "detail", "glossary_terms"}
 )
-# A refusal, or a refusal field, holding one of these says nothing: no line.
-_EMPTY_VALUES: tuple[Any, ...] = (None, "", [], {})
 # Present on every refusal and not something a reader acts on.
 _REFUSAL_SILENT_KEYS = frozenset({"observed_at", "source"})
 

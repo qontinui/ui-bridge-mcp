@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 import ui_bridge_mcp.server as server_mod
+from ui_bridge_mcp.element_action_params import SDK_NOTE
 
 from .mcp_session import FakeRunner, answering, call, install, text
 
@@ -748,8 +749,14 @@ def test_every_pointer_argument_says_an_older_sdk_may_not_act_on_it(tool: str) -
     declared = [arg for arg in POINTER_ARG_NAMES if arg in properties]
     assert declared
     for arg in declared:
+        description = properties[arg]["description"]
+        # Today's SDK already honours a right-click's point: no note there.
+        if tool.endswith("_right_click") and arg == "position":
+            assert SDK_NOTE not in description, tool
+            continue
+        assert SDK_NOTE in description, (tool, arg)
         for word in SDK_NOTE_WORDS:
-            assert word in properties[arg]["description"], (tool, arg, word)
+            assert word in description, (tool, arg, word)
 
 
 @pytest.mark.parametrize("tool", sorted(DRAG_TOOLS))
@@ -757,4 +764,5 @@ def test_drag_points_carry_no_sdk_release_note(tool: str) -> None:
     """The drag points are read by today's SDK, so they carry no release note."""
     properties = _schema(tool)["properties"]
     for arg in ("source_offset", "target_offset", "target_position"):
+        assert SDK_NOTE not in properties[arg]["description"], arg
         assert "0.78.0" not in properties[arg]["description"], arg

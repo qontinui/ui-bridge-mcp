@@ -733,6 +733,7 @@ def test_error_detail_code_wins_over_refusal_code() -> None:
         # is echoed rather than dropped.
         ([], []),
         ({"code": "c", "next_action": {"kind": ""}}, ["refusal: c"]),
+        ({"code": "c", "next_action": []}, ["refusal: c"]),
         (
             {"code": "c", "next_action": {"kind": "", "target": "t"}},
             ["refusal: c", "next: target=t"],

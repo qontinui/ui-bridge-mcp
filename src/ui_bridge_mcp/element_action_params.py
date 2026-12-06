@@ -90,12 +90,18 @@ def _point_schema(description: str) -> dict[str, Any]:
     }
 
 
-def _position_description(purpose: str) -> str:
+# The verbs whose point today's SDK (0.77.0) already honours, so their
+# per-verb position carries no SDK_NOTE.
+_POINT_HONOURED_TODAY = frozenset({"rightClick", "middleClick"})
+
+
+def _position_description(purpose: str, *, note: bool = True) -> str:
     return (
         f"The point on the element {purpose}, in CSS px from the element's "
         "border-box top-left corner: x to the right, y down. Element-relative, "
         "not viewport or screenshot coordinates. Omit it to aim at the "
-        "element's centre. Sent unchanged as params.position." + SDK_NOTE
+        "element's centre. Sent unchanged as params.position."
+        + (SDK_NOTE if note else "")
     )
 
 
@@ -121,7 +127,11 @@ def _arg_schema(arg: str, verb: str | None) -> dict[str, Any]:
     """``arg``'s schema: per-verb when ``verb`` is given, else execute-with-diff."""
     if arg == "position":
         if verb is not None:
-            return _point_schema(_position_description(_POINT_PURPOSE[verb]))
+            return _point_schema(
+                _position_description(
+                    _POINT_PURPOSE[verb], note=verb not in _POINT_HONOURED_TODAY
+                )
+            )
         return _point_schema(
             _position_description("to act at")
             + " Read by click, hoverClick, doubleClick, rightClick, middleClick "
