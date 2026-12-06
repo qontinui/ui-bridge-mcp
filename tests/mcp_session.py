@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -33,10 +34,15 @@ class FakeRunner:
     routes: dict[str, Any] = field(default_factory=dict)
     requests: list[tuple[str, str, Any]] = field(default_factory=list)
     read_timeouts: list[float | None] = field(default_factory=list)
+    # Each request's target as it went out on the wire: the path still
+    # percent-encoded, and the query string. ``requests`` holds the decoded
+    # path, which cannot say whether an id was quoted or a query was sent.
+    targets: list[str] = field(default_factory=list)
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content) if request.content else None
         self.requests.append((request.method, request.url.path, body))
+        self.targets.append(request.url.raw_path.decode("ascii"))
         self.read_timeouts.append(request.extensions.get("timeout", {}).get("read"))
         answer = self.routes.get(request.url.path)
         if answer is None:
@@ -75,20 +81,35 @@ def answering(
     return runner
 
 
-def call(name: str, arguments: dict[str, Any]) -> types.CallToolResult:
-    """Call a tool over an MCP client session, as a client would."""
+def call_in_session(
+    calls: Sequence[tuple[str, dict[str, Any]]],
+) -> list[types.CallToolResult]:
+    """Call tools one after another over ONE client session, as a client does.
 
-    async def go() -> types.CallToolResult:
+    Each call sees what the runner was told by the ones before it. ``call``
+    opens a session per call and closes the server's client behind it, which a
+    flow of several calls against one fake runner cannot go through.
+    """
+
+    async def go() -> list[types.CallToolResult]:
         try:
             async with create_connected_server_and_client_session(
                 server_mod.server
             ) as session:
-                return await session.call_tool(name, arguments)
+                return [
+                    await session.call_tool(name, arguments)
+                    for name, arguments in calls
+                ]
         finally:
             if runtime.client is not None:
                 await runtime.client.close()
 
     return asyncio.run(go())
+
+
+def call(name: str, arguments: dict[str, Any]) -> types.CallToolResult:
+    """Call a tool over an MCP client session, as a client would."""
+    return call_in_session([(name, arguments)])[0]
 
 
 def text(result: types.CallToolResult) -> str:
