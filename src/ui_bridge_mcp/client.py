@@ -240,18 +240,30 @@ def _component_action_timeout(timeout_ms: Any) -> float:
 
 
 def _control_batch_timeout(steps: list[dict[str, Any]]) -> float:
-    """An HTTP timeout that outlasts the waits a batch plans to make.
+    """An HTTP timeout that outlasts the time a batch plans to spend.
 
-    The app runs ``wait`` steps one after another inside one request (its own
-    grammar bounds the total, ``MAX_BATCH_TOTAL_WAIT_MS``), so a batch that
-    waits longer than the default HTTP timeout would otherwise be cut off here
-    and reported as a transport failure while the app was still running it.
+    The app runs a batch's steps one after another inside one request, so the
+    request can last as long as the steps may take: each ``wait`` step's ``ms``
+    (the app's own grammar bounds the total, ``MAX_BATCH_TOTAL_WAIT_MS``) and
+    each ``componentAction`` step's ``timeoutMs``, the longest the app lets that
+    action run. A shorter HTTP timeout would cut the answer off and report a
+    transport failure while the app was still running the batch.
+
+    ``timeoutMs`` counts at the step's top level only, where the app reads it as
+    the step's own timeout; one inside ``params`` is a param the action sees. A
+    step with no ``timeoutMs`` adds nothing: it runs under the app's own default,
+    which the default HTTP timeout already covers, as an ``action`` step does. A
+    value that is not a finite, non-negative number (a string, a bool, a
+    negative, NaN) is ignored, not coerced, as a wait's ``ms`` is.
     """
-    planned_ms = sum(
-        _finite_ms(step.get("ms")) or 0.0
-        for step in steps
-        if isinstance(step, dict) and step.get("type") == "wait"
-    )
+    planned_ms = 0.0
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        if step.get("type") == "wait":
+            planned_ms += _finite_ms(step.get("ms")) or 0.0
+        elif step.get("type") == "componentAction":
+            planned_ms += _finite_ms(step.get("timeoutMs")) or 0.0
     return max(DEFAULT_TIMEOUT, planned_ms / 1000 + EXECUTE_WITH_DIFF_TIMEOUT_SLACK)
 
 
@@ -1437,7 +1449,7 @@ class UIBridgeClient:
     async def sdk_control_batch(
         self, steps: list[dict[str, Any]], stop_on_error: bool | None = None
     ) -> UIBridgeResponse:
-        """Run an ordered batch of action, wait and snapshot steps as one command.
+        """Run an ordered batch of action, component action, wait and snapshot steps.
 
         POSTs ``/ui-bridge/sdk/control/batch``. The step array goes under
         ``actions``, the canonical key: the runner reads it to record which
@@ -1447,8 +1459,15 @@ class UIBridgeClient:
         when the batch failed). A failed batch keeps that body as ``data``, so
         the steps that ran before the failure stay readable.
 
+        The HTTP timeout outlasts the batch's planned time (see
+        ``_control_batch_timeout``): the sum of the waits' ``ms`` and the
+        component actions' ``timeoutMs``, each read from the step's top level.
+
         Args:
             steps: The steps, each ``{"type": "action", "id": ..., "request": {...}}``,
+                ``{"type": "componentAction", "componentId": ..., "actionId": ...}``
+                (with the component action's own optional ``params``,
+                ``verifyEffect``, ``timeoutMs`` and ``requestId``),
                 ``{"type": "wait", "ms": ...}`` or ``{"type": "snapshot"}``, with
                 an optional string ``label``.
             stop_on_error: Stop at the first failed step. ``None`` sends nothing,
