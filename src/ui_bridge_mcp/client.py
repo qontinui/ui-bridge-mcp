@@ -1196,18 +1196,6 @@ class UIBridgeClient:
         """
         return await self._request("GET", f"/ui-bridge/control/element/{element_id}")
 
-    async def control_click(self, element_id: str) -> UIBridgeResponse:
-        """Click an element in the runner's webview.
-
-        Args:
-            element_id: The element's registered ID.
-        """
-        return await self._request(
-            "POST",
-            f"/ui-bridge/control/element/{element_id}/action",
-            {"action": "click"},
-        )
-
     async def control_type(self, element_id: str, text: str) -> UIBridgeResponse:
         """Type text into an element in the runner's webview.
 
@@ -1231,18 +1219,6 @@ class UIBridgeClient:
             "POST",
             f"/ui-bridge/control/element/{element_id}/action",
             {"action": "focus"},
-        )
-
-    async def control_hover(self, element_id: str) -> UIBridgeResponse:
-        """Hover over an element in the runner's webview.
-
-        Args:
-            element_id: The element's registered ID.
-        """
-        return await self._request(
-            "POST",
-            f"/ui-bridge/control/element/{element_id}/action",
-            {"action": "hover"},
         )
 
     async def control_action(

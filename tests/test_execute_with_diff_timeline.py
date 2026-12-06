@@ -632,11 +632,11 @@ def test_value_on_a_custom_action_is_passed_through(
 
 def test_builtin_refusal_set_is_the_sdk_switch_minus_value_actions() -> None:
     """The built-in switch in ui-bridge ``control/action-executor.ts``
-    performAction, checked against ui-bridge origin/main d84bfa6ffe67, minus
-    type/setValue/select."""
-    from ui_bridge_mcp import server
+    performAction, checked against ui-bridge origin/main c4d413bb (which has
+    ``unhover``, added by dd757bbb), minus type/setValue/select."""
+    from ui_bridge_mcp import element_action_params as roster
 
-    assert server.BUILTIN_ACTIONS_WITHOUT_VALUE == {
+    assert roster.BUILTIN_ACTIONS_WITHOUT_VALUE == {
         "click",
         "hoverClick",
         "doubleClick",
@@ -647,6 +647,7 @@ def test_builtin_refusal_set_is_the_sdk_switch_minus_value_actions() -> None:
         "focus",
         "blur",
         "hover",
+        "unhover",
         "scroll",
         "scrollIntoView",
         "check",
@@ -657,15 +658,23 @@ def test_builtin_refusal_set_is_the_sdk_switch_minus_value_actions() -> None:
         "submit",
         "reset",
     }
-    assert not server.BUILTIN_ACTIONS_WITHOUT_VALUE & set(server.VALUE_ACTIONS)
+    assert not roster.BUILTIN_ACTIONS_WITHOUT_VALUE & set(roster.VALUE_ACTIONS)
+
+
+def test_every_pointer_verb_is_a_builtin_without_value() -> None:
+    """A pointer verb outside the roster would pass its arguments through as if
+    it were a custom action, and the refusal could not see it."""
+    from ui_bridge_mcp import element_action_params as roster
+
+    assert set(roster.POINTER_ARGS) <= roster.BUILTIN_ACTIONS_WITHOUT_VALUE
 
 
 def test_override_comment_names_every_fleet_override() -> None:
     import inspect
 
-    from ui_bridge_mcp import server
+    from ui_bridge_mcp import element_action_params as roster
 
-    source = inspect.getsource(server)
+    source = inspect.getsource(roster)
     start = source.index("# An element may register a custom action")
     comment = source[start : source.index("BUILTIN_ACTIONS_WITHOUT_VALUE:", start)]
     assert "the one such override" not in comment

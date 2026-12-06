@@ -30,6 +30,15 @@ from .client import (
     Unknown,
     sniff_image_format,
 )
+from .element_action_params import (
+    DRAG_POINT_PROPERTIES,
+    describe_sent,
+    drag_point_params,
+    element_action_params,
+    execute_with_diff_pointer_properties,
+    pointer_params,
+    pointer_properties,
+)
 from .elements import (
     element_state,
     is_content_element,
@@ -1449,6 +1458,7 @@ _EXECUTE_WITH_DIFF_SCHEMA: dict[str, Any] = {
                 "otherwise); refused on built-in actions that read no value"
             ),
         },
+        **execute_with_diff_pointer_properties(),
         "settle_timeout": {
             "type": "integer",
             "description": "Max ms to wait for UI to settle (default: 3000)",
@@ -1495,77 +1505,17 @@ _EXECUTE_WITH_DIFF_SCHEMA: dict[str, Any] = {
 }
 
 
-def _element_action_value_key(action: str) -> str:
-    """The ``elementAction.params`` key an action's value travels under.
-
-    ``ActionWithDiffRequest.elementAction`` is ``{elementId, action, params?}``
-    and only ``params`` reaches the action. ``type`` reads ``params.text``
-    (``control/types.ts`` ``TypeAction``; the relay spreads params into its
-    request and reads ``request.text``); ``setValue`` and ``select`` read
-    ``params.value`` (``action-executor.ts`` performSetValue, ``SelectAction``).
-    Any other name (a registered custom action, which receives the whole
-    params object) gets ``params.value``.
-    """
-    return "text" if action == "type" else "value"
-
-
-# The built-in element actions that take this tool's ``value`` (see
-# ``_element_action_value_key``).
-VALUE_ACTIONS: tuple[str, ...] = ("type", "setValue", "select")
-
-# The SDK's built-in element actions that read NO value: the built-in switch in
-# ui-bridge ``control/action-executor.ts`` performAction, minus VALUE_ACTIONS.
-# A ``value`` on one of these is refused rather than sent where the built-in
-# never reads it (a silent no-op reported as success). Any other name is a
-# registered custom action, which receives the whole params object, so its
-# value is passed through as ``params.value``.
-#
-# An element may register a custom action under a built-in name, and its
-# handler then runs instead of the built-in. These names are still refused,
-# and the error says the refusal is about the built-in: this tool can only send
-# ``params.value``, and it cannot send what the fleet's overrides of built-ins
-# read (qontinui-runner origin/main 8dfed17e809b). The runner terminal's
-# ``sendKeys`` (``TerminalInstance.tsx`` and ``TerminalBridgeProxies.tsx``) is
-# wrapped in ``guardedHandler(id, SEND_KEYS_SCHEMA, ...)``
-# (``src/lib/ui-bridge/guardedHandler.ts``), so a ``{value}`` bag is refused
-# first as ``ACTION_PARAMS_INVALID: sendKeys: takes no argument named "value"``;
-# an empty bag then fails its own ``'keys' is required`` check
-# (``terminalKeySequence.ts``). The proxies' ``focus`` and ``blur``
-# (``TerminalBridgeProxies.tsx``) always refuse (no mounted view). Passing the
-# value through would reach a handler that refuses it, so the tool refuses it
-# first with a message that says why.
-BUILTIN_ACTIONS_WITHOUT_VALUE: frozenset[str] = frozenset(
-    {
-        "click",
-        "hoverClick",
-        "doubleClick",
-        "rightClick",
-        "middleClick",
-        "sendKeys",
-        "clear",
-        "focus",
-        "blur",
-        "hover",
-        "scroll",
-        "scrollIntoView",
-        "check",
-        "uncheck",
-        "toggle",
-        "drag",
-        "autocomplete",
-        "submit",
-        "reset",
-    }
-)
-
-
 def _execute_with_diff_request(
     element_id: str, arguments: dict[str, Any]
 ) -> dict[str, Any] | str:
     """The ``ActionWithDiffRequest`` body (ui-bridge ``ai/types.ts``) for a tool call.
 
-    Returns an error message instead when ``value`` is given for a built-in
-    action in ``BUILTIN_ACTIONS_WITHOUT_VALUE``.
+    ``elementAction.params`` comes from ``element_action_params``: ``value`` and
+    the pointer arguments (``position``, ``click_count``, ``hold_duration``)
+    merged, and omitted when empty. Returns an error message instead, with
+    nothing sent, when ``value`` is given for a built-in action in
+    ``BUILTIN_ACTIONS_WITHOUT_VALUE``, or a pointer argument for a built-in
+    action that does not read it (``POINTER_ARGS``).
 
     ``timeline`` is always sent, so the tool's default (on) does not depend on
     the producer's. ``expectStates`` / ``withinMs`` are forwarded as given; the
@@ -1581,19 +1531,11 @@ def _execute_with_diff_request(
         "summaryBudget": arguments.get("summary_budget", 300),
         "timeline": arguments.get("timeline", True) is not False,
     }
-    value = arguments.get("value")
-    if value is not None:
-        if arguments["action"] in BUILTIN_ACTIONS_WITHOUT_VALUE:
-            return (
-                f"'value' is not read by the built-in {arguments['action']!r} "
-                f"action; of the built-ins only {', '.join(VALUE_ACTIONS)} take "
-                "a value. A custom action registered under this name would also "
-                "receive only params.value from this tool. Drop 'value' for "
-                "this action."
-            )
-        body["elementAction"]["params"] = {
-            _element_action_value_key(arguments["action"]): value
-        }
+    params = element_action_params(arguments["action"], arguments)
+    if isinstance(params, str):
+        return params
+    if params:
+        body["elementAction"]["params"] = params
     if arguments.get("timeline_interval") is not None:
         body["timelineInterval"] = arguments["timeline_interval"]
     if arguments.get("expect_states") is not None:
@@ -3009,7 +2951,8 @@ Accepts refs like @e1 from agent_mode snapshots.""",
         description="""Click an element in the runner's UI.
 
 Use ui_snapshot first to find the element_id you want to click.
-Accepts refs like @e1 from agent_mode snapshots.""",
+Accepts refs like @e1 from agent_mode snapshots.
+Pass position to aim at a point inside the element, such as on a canvas.""",
         inputSchema={
             "type": "object",
             "properties": {
@@ -3017,6 +2960,7 @@ Accepts refs like @e1 from agent_mode snapshots.""",
                     "type": "string",
                     "description": "The element's registered ID or agent ref (@e1)",
                 },
+                **pointer_properties("click"),
             },
             "required": ["element_id"],
         },
@@ -3072,7 +3016,10 @@ Accepts refs like @e1 from agent_mode snapshots.""",
     ),
     types.Tool(
         name="ui_hover",
-        description="Hover over an element in the runner's UI.",
+        description=(
+            "Hover over an element in the runner's UI."
+            " Pass position to aim at a point inside the element, such as on a canvas."
+        ),
         inputSchema={
             "type": "object",
             "properties": {
@@ -3080,13 +3027,17 @@ Accepts refs like @e1 from agent_mode snapshots.""",
                     "type": "string",
                     "description": "The element's registered ID to hover over",
                 },
+                **pointer_properties("hover"),
             },
             "required": ["element_id"],
         },
     ),
     types.Tool(
         name="ui_double_click",
-        description="Double-click an element in the runner's UI.",
+        description=(
+            "Double-click an element in the runner's UI."
+            " Pass position to aim at a point inside the element, such as on a canvas."
+        ),
         inputSchema={
             "type": "object",
             "properties": {
@@ -3094,13 +3045,17 @@ Accepts refs like @e1 from agent_mode snapshots.""",
                     "type": "string",
                     "description": "The element's registered ID to double-click",
                 },
+                **pointer_properties("doubleClick"),
             },
             "required": ["element_id"],
         },
     ),
     types.Tool(
         name="ui_right_click",
-        description="Right-click an element in the runner's UI.",
+        description=(
+            "Right-click an element in the runner's UI."
+            " Pass position to aim at a point inside the element, such as on a canvas."
+        ),
         inputSchema={
             "type": "object",
             "properties": {
@@ -3108,6 +3063,7 @@ Accepts refs like @e1 from agent_mode snapshots.""",
                     "type": "string",
                     "description": "The element's registered ID to right-click",
                 },
+                **pointer_properties("rightClick"),
             },
             "required": ["element_id"],
         },
@@ -3236,7 +3192,9 @@ Accepts refs like @e1 from agent_mode snapshots.""",
         name="ui_drag",
         description="""Drag an element to a target in the runner's UI.
 
-Drag from source element to target element or position.""",
+Drag from source element to target element or position. Give exactly one of
+target_element_id and target_position; source_offset and target_offset aim at a
+point inside the source and target elements.""",
         inputSchema={
             "type": "object",
             "properties": {
@@ -3246,8 +3204,12 @@ Drag from source element to target element or position.""",
                 },
                 "target_element_id": {
                     "type": "string",
-                    "description": "The target element's registered ID to drop on",
+                    "description": (
+                        "The target element's registered ID to drop on. Give "
+                        "exactly one of this and target_position."
+                    ),
                 },
+                **DRAG_POINT_PROPERTIES,
                 "steps": {
                     "type": "number",
                     "description": "Number of intermediate mousemove steps (default: 10)",
@@ -3257,7 +3219,7 @@ Drag from source element to target element or position.""",
                     "description": "Delay in ms before first move (default: 100)",
                 },
             },
-            "required": ["element_id", "target_element_id"],
+            "required": ["element_id"],
         },
     ),
     types.Tool(
@@ -3761,7 +3723,8 @@ Accepts refs like @e1 from agent_mode snapshots.""",
         description="""Click an element in the SDK app by its registered ID.
 
 Use sdk_snapshot or sdk_elements first to find the element_id.
-Accepts refs like @e1 from agent_mode snapshots.""",
+Accepts refs like @e1 from agent_mode snapshots.
+Pass position to aim at a point inside the element, such as on a canvas.""",
         inputSchema={
             "type": "object",
             "properties": {
@@ -3769,6 +3732,7 @@ Accepts refs like @e1 from agent_mode snapshots.""",
                     "type": "string",
                     "description": "The element's registered ID or agent ref (@e1)",
                 },
+                **pointer_properties("click"),
             },
             "required": ["element_id"],
         },
@@ -3856,7 +3820,10 @@ Accepts refs like @e1 from agent_mode snapshots.""",
     ),
     types.Tool(
         name="sdk_hover",
-        description="Hover over an element in the SDK app.",
+        description=(
+            "Hover over an element in the SDK app."
+            " Pass position to aim at a point inside the element, such as on a canvas."
+        ),
         inputSchema={
             "type": "object",
             "properties": {
@@ -3864,13 +3831,17 @@ Accepts refs like @e1 from agent_mode snapshots.""",
                     "type": "string",
                     "description": "The element's registered ID",
                 },
+                **pointer_properties("hover"),
             },
             "required": ["element_id"],
         },
     ),
     types.Tool(
         name="sdk_double_click",
-        description="Double-click an element in the SDK app.",
+        description=(
+            "Double-click an element in the SDK app."
+            " Pass position to aim at a point inside the element, such as on a canvas."
+        ),
         inputSchema={
             "type": "object",
             "properties": {
@@ -3878,13 +3849,17 @@ Accepts refs like @e1 from agent_mode snapshots.""",
                     "type": "string",
                     "description": "The element's registered ID",
                 },
+                **pointer_properties("doubleClick"),
             },
             "required": ["element_id"],
         },
     ),
     types.Tool(
         name="sdk_right_click",
-        description="Right-click an element in the SDK app.",
+        description=(
+            "Right-click an element in the SDK app."
+            " Pass position to aim at a point inside the element, such as on a canvas."
+        ),
         inputSchema={
             "type": "object",
             "properties": {
@@ -3892,6 +3867,7 @@ Accepts refs like @e1 from agent_mode snapshots.""",
                     "type": "string",
                     "description": "The element's registered ID",
                 },
+                **pointer_properties("rightClick"),
             },
             "required": ["element_id"],
         },
@@ -3981,7 +3957,11 @@ Accepts refs like @e1 from agent_mode snapshots.""",
     ),
     types.Tool(
         name="sdk_drag",
-        description="Drag an element to a target in the SDK app.",
+        description=(
+            "Drag an element to a target in the SDK app. Give exactly one of "
+            "target_element_id and target_position; source_offset and "
+            "target_offset aim at a point inside the source and target elements."
+        ),
         inputSchema={
             "type": "object",
             "properties": {
@@ -3991,14 +3971,18 @@ Accepts refs like @e1 from agent_mode snapshots.""",
                 },
                 "target_element_id": {
                     "type": "string",
-                    "description": "The target element's registered ID",
+                    "description": (
+                        "The target element's registered ID. Give exactly one "
+                        "of this and target_position."
+                    ),
                 },
+                **DRAG_POINT_PROPERTIES,
                 "steps": {
                     "type": "number",
                     "description": "Number of intermediate mousemove steps (default: 10)",
                 },
             },
-            "required": ["element_id", "target_element_id"],
+            "required": ["element_id"],
         },
     ),
     types.Tool(
@@ -6179,10 +6163,16 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
 
         elif name == "ui_click":
             element_id = ref_manager.resolve(arguments["element_id"])
-            response = await ui_client.control_click(element_id)
+            pointer = pointer_params("click", arguments)
+            if isinstance(pointer, str):
+                return _tool_error(f"Error: {pointer}")
+            response = await ui_client.control_action(
+                element_id, "click", pointer
+            )
             if not response.success:
                 return _error_result(response)
             msg = f"Clicked element: {element_id}"
+            msg += describe_sent(pointer)
             msg += format_action_error_info(response.data)
             return [types.TextContent(type="text", text=msg)]
 
@@ -6216,28 +6206,46 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
 
         elif name == "ui_hover":
             element_id = ref_manager.resolve(arguments["element_id"])
-            response = await ui_client.control_hover(element_id)
+            pointer = pointer_params("hover", arguments)
+            if isinstance(pointer, str):
+                return _tool_error(f"Error: {pointer}")
+            response = await ui_client.control_action(
+                element_id, "hover", pointer
+            )
             if not response.success:
                 return _error_result(response)
             msg = f"Hovered element: {element_id}"
+            msg += describe_sent(pointer)
             msg += format_action_error_info(response.data)
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "ui_double_click":
             element_id = ref_manager.resolve(arguments["element_id"])
-            response = await ui_client.control_action(element_id, "doubleClick")
+            pointer = pointer_params("doubleClick", arguments)
+            if isinstance(pointer, str):
+                return _tool_error(f"Error: {pointer}")
+            response = await ui_client.control_action(
+                element_id, "doubleClick", pointer
+            )
             if not response.success:
                 return _error_result(response)
             msg = f"Double-clicked element: {element_id}"
+            msg += describe_sent(pointer)
             msg += format_action_error_info(response.data)
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "ui_right_click":
             element_id = ref_manager.resolve(arguments["element_id"])
-            response = await ui_client.control_action(element_id, "rightClick")
+            pointer = pointer_params("rightClick", arguments)
+            if isinstance(pointer, str):
+                return _tool_error(f"Error: {pointer}")
+            response = await ui_client.control_action(
+                element_id, "rightClick", pointer
+            )
             if not response.success:
                 return _error_result(response)
             msg = f"Right-clicked element: {element_id}"
+            msg += describe_sent(pointer)
             msg += format_action_error_info(response.data)
             return [types.TextContent(type="text", text=msg)]
 
@@ -6320,8 +6328,18 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
 
         elif name == "ui_drag":
             element_id = ref_manager.resolve(arguments["element_id"])
-            target_id = ref_manager.resolve(arguments["target_element_id"])
-            params = {"target": {"elementId": target_id}}
+            points = drag_point_params(arguments)
+            if isinstance(points, str):
+                return _tool_error(f"Error: {points}")
+            params = {}
+            if arguments.get("target_element_id") is not None:
+                target_id = ref_manager.resolve(arguments["target_element_id"])
+                params["target"] = {"elementId": target_id}
+                destination = target_id
+            else:
+                point = arguments["target_position"]
+                destination = f"client point ({point['x']}, {point['y']})"
+            params.update(points)
             if "steps" in arguments:
                 params["steps"] = arguments["steps"]
             if "hold_delay" in arguments:
@@ -6329,7 +6347,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             response = await ui_client.control_action(element_id, "drag", params)
             if not response.success:
                 return _error_result(response)
-            msg = f"Dragged {element_id} to {target_id}"
+            msg = f"Dragged {element_id} to {destination}"
             msg += format_action_error_info(response.data)
             return [types.TextContent(type="text", text=msg)]
 
@@ -6847,10 +6865,16 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
 
         elif name == "sdk_click":
             element_id = ref_manager.resolve(arguments["element_id"])
-            response = await ui_client.sdk_element_action(element_id, "click")
+            pointer = pointer_params("click", arguments)
+            if isinstance(pointer, str):
+                return _tool_error(f"Error: {pointer}")
+            response = await ui_client.sdk_element_action(
+                element_id, "click", pointer
+            )
             if not response.success:
                 return _error_result(response)
             msg = f"Clicked element: {element_id}"
+            msg += describe_sent(pointer)
             msg += format_action_error_info(response.data)
             return [types.TextContent(type="text", text=msg)]
 
@@ -6907,28 +6931,46 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
 
         elif name == "sdk_hover":
             element_id = ref_manager.resolve(arguments["element_id"])
-            response = await ui_client.sdk_element_action(element_id, "hover")
+            pointer = pointer_params("hover", arguments)
+            if isinstance(pointer, str):
+                return _tool_error(f"Error: {pointer}")
+            response = await ui_client.sdk_element_action(
+                element_id, "hover", pointer
+            )
             if not response.success:
                 return _error_result(response)
             msg = f"Hovered element: {element_id}"
+            msg += describe_sent(pointer)
             msg += format_action_error_info(response.data)
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "sdk_double_click":
             element_id = ref_manager.resolve(arguments["element_id"])
-            response = await ui_client.sdk_element_action(element_id, "doubleClick")
+            pointer = pointer_params("doubleClick", arguments)
+            if isinstance(pointer, str):
+                return _tool_error(f"Error: {pointer}")
+            response = await ui_client.sdk_element_action(
+                element_id, "doubleClick", pointer
+            )
             if not response.success:
                 return _error_result(response)
             msg = f"Double-clicked element: {element_id}"
+            msg += describe_sent(pointer)
             msg += format_action_error_info(response.data)
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "sdk_right_click":
             element_id = ref_manager.resolve(arguments["element_id"])
-            response = await ui_client.sdk_element_action(element_id, "rightClick")
+            pointer = pointer_params("rightClick", arguments)
+            if isinstance(pointer, str):
+                return _tool_error(f"Error: {pointer}")
+            response = await ui_client.sdk_element_action(
+                element_id, "rightClick", pointer
+            )
             if not response.success:
                 return _error_result(response)
             msg = f"Right-clicked element: {element_id}"
+            msg += describe_sent(pointer)
             msg += format_action_error_info(response.data)
             return [types.TextContent(type="text", text=msg)]
 
@@ -6996,14 +7038,24 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
 
         elif name == "sdk_drag":
             element_id = ref_manager.resolve(arguments["element_id"])
-            target_id = ref_manager.resolve(arguments["target_element_id"])
-            params = {"target": {"elementId": target_id}}
+            points = drag_point_params(arguments)
+            if isinstance(points, str):
+                return _tool_error(f"Error: {points}")
+            params = {}
+            if arguments.get("target_element_id") is not None:
+                target_id = ref_manager.resolve(arguments["target_element_id"])
+                params["target"] = {"elementId": target_id}
+                destination = target_id
+            else:
+                point = arguments["target_position"]
+                destination = f"client point ({point['x']}, {point['y']})"
+            params.update(points)
             if "steps" in arguments:
                 params["steps"] = arguments["steps"]
             response = await ui_client.sdk_element_action(element_id, "drag", params)
             if not response.success:
                 return _error_result(response)
-            msg = f"Dragged {element_id} to {target_id}"
+            msg = f"Dragged {element_id} to {destination}"
             msg += format_action_error_info(response.data)
             return [types.TextContent(type="text", text=msg)]
 

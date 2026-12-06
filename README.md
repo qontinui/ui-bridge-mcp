@@ -98,7 +98,7 @@ request whose `Host` is neither a loopback name with the runner's bound port nor
 | `ui_snapshot` | Get complete UI state with all elements |
 | `ui_discover` | Force element discovery/registration |
 | `ui_get_element` | Get detailed info for a specific element |
-| `ui_click` | Click an element by ID |
+| `ui_click` | Click an element by ID, optionally at a `position` inside it (CSS px from its border-box top-left; the centre when omitted) |
 | `ui_type` | Type text into an input element |
 | `ui_focus` | Focus an element |
 
@@ -111,7 +111,7 @@ request whose `Host` is neither a loopback name with the runner's bound port nor
 | `sdk_status` | Check SDK connection status |
 | `sdk_elements` | Get all elements from the connected app |
 | `sdk_snapshot` | Get a full UI snapshot from the connected app |
-| `sdk_click` | Click an element by ID |
+| `sdk_click` | Click an element by ID, optionally at a `position` inside it (CSS px from its border-box top-left; the centre when omitted) |
 | `sdk_type` | Type into an element by ID |
 
 ### Journey Queries (the runner's observed navigation graph)
