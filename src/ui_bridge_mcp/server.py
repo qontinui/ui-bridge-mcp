@@ -186,6 +186,13 @@ RESULT_LIMIT = 4000
 # and a duration all arrive from the app, so each is bounded and set on ONE line:
 # a report's lines are its steps, and a value carrying a newline must not be able
 # to write a line of its own into it.
+#
+# Scope of that property, stated exactly: it holds for the report of
+# sdk_control_batch (its headline, including a failed batch's, and its step
+# lines, whose number is capped) and for the lines sdk_component_action and
+# sdk_element_action add to a success. It does not cover a refused single
+# action, which ``_error_result`` renders, nor the 17 per-verb tools: both are
+# older and print an app's ``error`` as it came.
 STEP_LABEL_LIMIT = 80
 SHORT_FIELD_LIMIT = 40
 # What a step's answer carries besides what the step did: its verdict, error,
@@ -220,8 +227,30 @@ def _visible(text: str) -> str:
 
 
 def _shown(value: Any, limit: int = SHORT_FIELD_LIMIT) -> str:
-    """An app-supplied scalar as ONE line of at most ``limit`` characters."""
-    return _visible(_compact(value, limit))
+    """An app-supplied scalar as ONE line of at most ``limit`` characters.
+
+    The characters ``_visible`` writes as six-character escapes are expanded
+    BEFORE the cut, so the bound counts what is shown. A cut never ends inside
+    an escape.
+    """
+    line = _visible(_compact(value, 1 << 62))
+    if len(line) <= limit:
+        return line
+    kept = line[: limit - 1]
+    cut = _CUT_ESCAPE.search(kept)
+    if cut:
+        kept = kept[: cut.start(1)]
+    return kept + "\u2026"
+
+
+def _quoted(label: str, limit: int) -> str:
+    """``label`` as ONE bounded line, inside double quotes, JSON-escaped.
+
+    A quote or backslash in it is escaped the way a JSON string escapes it, so
+    the label cannot end its own quotes and write more of the line.
+    """
+    escaped = label.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{_shown(escaped, limit)}"'
 
 
 def _shown_or_unknown(value: Any) -> str:
@@ -357,7 +386,8 @@ def _component_action_result(
     if outcome is not True:
         return _tool_error(
             f"Component action {named} outcome UNKNOWN: the response carried no "
-            f"boolean 'success' (got {outcome!r}). This is not a success."
+            f"boolean 'success' (got {_shown(repr(outcome))}). This is not a "
+            "success."
         )
     took = _milliseconds(response.get("durationMs"))
     text = f"Component action {named} succeeded{took}."
@@ -401,8 +431,11 @@ def _batch_step_lines(entry: Any) -> list[str]:
     step = _as_dict(entry)
     verdict = step.get("success")
     label = step.get("label")
-    shown_label = _shown(label, STEP_LABEL_LIMIT) if isinstance(label, str) else ""
-    named = f' "{shown_label}"' if shown_label else ""
+    named = (
+        f" {_quoted(label, STEP_LABEL_LIMIT)}"
+        if isinstance(label, str) and label.strip()
+        else ""
+    )
     mark = "OK" if verdict is True else "FAILED" if verdict is False else "UNKNOWN"
     index = step.get("index")
     kind = step.get("type")
@@ -429,8 +462,13 @@ def _batch_step_lines(entry: Any) -> list[str]:
     return lines
 
 
-def _batch_report(batch: dict[str, Any]) -> str:
+def _batch_report(batch: dict[str, Any], sent: int) -> str:
     """A batch's verdict line, then one entry per step that ran, in order.
+
+    At most ``sent + 1`` entries are rendered, ``sent`` being the number of steps
+    the request carried: an app answers one entry per step that ran, so more
+    than that is the app's own excess, and the one extra shows that it is there.
+    The rest is one line saying how many were not shown.
 
     Reads ui-bridge ``control/control-batch.ts`` ControlBatchResponse:
     ``results`` holds the steps that ran, and a step after a failure under
@@ -453,8 +491,11 @@ def _batch_report(batch: dict[str, Any]) -> str:
         f"{_count(batch.get('skippedCount'))} not run)"
         f"{_milliseconds(batch.get('durationMs'))}."
     ]
-    for entry in _as_list(batch.get("results")):
+    entries = _as_list(batch.get("results"))
+    for entry in entries[: sent + 1]:
         lines.extend(_batch_step_lines(entry))
+    if len(entries) > sent + 1:
+        lines.append(f"  [{len(entries) - sent - 1} more entries not shown]")
     skipped = batch.get("skippedCount")
     if _number(skipped) and skipped > 0:
         lines.append(
@@ -464,7 +505,7 @@ def _batch_report(batch: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _batch_result(data: Any) -> ToolResult:
+def _batch_result(data: Any, sent: int) -> ToolResult:
     """sdk_control_batch's answer, read from the batch's own ``success``.
 
     A failed batch arrives as a failed request (``_batch_failure_text`` reports
@@ -477,14 +518,14 @@ def _batch_result(data: Any) -> ToolResult:
     if verdict is not True:
         return _tool_error(
             "Batch outcome UNKNOWN: the response carried no boolean 'success' "
-            f"(got {verdict!r}). This is not a success."
+            f"(got {_shown(repr(verdict))}). This is not a success."
         )
     if not isinstance(batch.get("results"), list):
         return _tool_error(
             "Batch outcome UNKNOWN: the response carried no 'results' list, so "
             "whether each step ran is not known. This is not a success."
         )
-    return _text(_batch_report(batch))
+    return _text(_batch_report(batch, sent))
 
 
 # What a failed batch says when its answer carries no per-step results.
@@ -495,7 +536,27 @@ _NO_STEP_RESULTS = (
 )
 
 
-def _batch_failure_text(response: UIBridgeResponse) -> str:
+def _failure_headline(response: UIBridgeResponse) -> str:
+    """``describe_error`` with the app's error and code as bounded single lines.
+
+    The same ``[code=... status=...] message`` shape, but every word the app
+    wrote goes through ``_shown``: an error or a code with a newline in it
+    cannot write a line of the report that follows.
+    """
+    tags: list[str] = []
+    if response.code is not None:
+        tags.append(f"code={_shown(response.code)}")
+    if response.status is not None:
+        tags.append(f"status={response.status}")
+    message = (
+        _shown(response.error, FIELD_LIMIT)
+        if response.error is not None
+        else "no error message"
+    )
+    return f"[{' '.join(tags)}] {message}" if tags else message
+
+
+def _batch_failure_text(response: UIBridgeResponse, sent: int) -> str:
     """Why a batch call failed: the request's error, then the steps when it has them.
 
     A batch that ran and failed answers its whole body (the steps that ran
@@ -507,11 +568,11 @@ def _batch_failure_text(response: UIBridgeResponse) -> str:
     only the error: with no per-step results the text says so, because a bare
     error reads as a batch that ran no step.
     """
-    failure = f"Error: {response.describe_error()}"
+    failure = f"Error: {_failure_headline(response)}"
     batch = _as_dict(response.data)
     if not isinstance(batch.get("results"), list):
         return f"{failure}\n{_NO_STEP_RESULTS}"
-    return f"{failure}\n{_batch_report(batch)}"
+    return f"{failure}\n{_batch_report(batch, sent)}"
 
 
 def _route_id_problem(argument: str, value: Any, *, in_path: bool = True) -> str | None:
@@ -5580,12 +5641,13 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "sdk_control_batch":
+            sent = len(arguments["steps"])
             response = await ui_client.sdk_control_batch(
                 arguments["steps"], arguments.get("stop_on_error")
             )
             if not response.success:
-                return _tool_error(_batch_failure_text(response))
-            return _batch_result(response.data)
+                return _tool_error(_batch_failure_text(response, sent))
+            return _batch_result(response.data, sent)
 
         elif name == "sdk_ai_search":
             text = arguments["text"]
