@@ -20,6 +20,7 @@ import httpx
 import pytest
 from mcp import types
 
+import ui_bridge_mcp.runtime as runtime
 import ui_bridge_mcp.server as server_mod
 from ui_bridge_mcp.client import UIBridgeClient
 from ui_bridge_mcp.media_projection import (
@@ -350,7 +351,7 @@ def _serve(
 
     c = UIBridgeClient(host="127.0.0.1", port=1)
     c._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    monkeypatch.setattr(server_mod, "client", c)
+    monkeypatch.setattr(runtime, "client", c)
     return seen
 
 
@@ -359,8 +360,8 @@ def _call(arguments: dict[str, Any]) -> tuple[str, bool]:
         try:
             return await server_mod.call_tool("ui_audit_images", arguments)
         finally:
-            if server_mod.client is not None:
-                await server_mod.client.close()
+            if runtime.client is not None:
+                await runtime.client.close()
 
     result = asyncio.run(go())
     is_error = isinstance(result, types.CallToolResult) and bool(result.isError)

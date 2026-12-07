@@ -10,24 +10,55 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import io
 import json
 import logging
-import threading
 from typing import Any
 
 from mcp import types
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
 
+from . import runtime
+from .agent_view import (
+    RefManager,
+    format_action_error_info,
+    format_drag_drop_header,
+    format_element_compact,
+    format_element_summary,
+    format_modal_header,
+    format_page_header,
+    format_relationship_header,
+    format_toast_header,
+    format_undo_redo_header,
+    sanitize_element_content,
+    truncate_field,
+)
+from .capture import (
+    _LOSSLESS_CONTRACT,
+    _annotated_result,
+    _bounded_image,
+    _capture_frame,
+    _capture_target,
+    _css_viewport,
+    _displayable,
+    _encode_delta_locked,
+    _frame_format,
+    _image_problem_off_loop,
+    _native_capture_result,
+    _reset_delta_locked,
+    _unknown_format_text,
+)
 from .client import (
     AI_ASSERT_STATES,
-    CODE_APP_UNREACHABLE,
-    CODE_FRAME_SOURCE_MISSING,
-    UIBridgeClient,
     UIBridgeResponse,
-    Unknown,
-    sniff_image_format,
+)
+from .diff_render import (
+    _categorized_diff_result,
+    _change_count,
+    _diff_result,
+    _diff_summary_result,
+    _format_diff,
+    _structured_changes_result,
 )
 from .element_action_params import (
     DRAG_POINT_PROPERTIES,
@@ -42,8 +73,6 @@ from .elements import (
     element_state,
     is_content_element,
     stated_content_role,
-    stated_enabled,
-    stated_visibility,
 )
 from .media_projection import (
     image_assertions,
@@ -60,9 +89,6 @@ from .results import text as _text
 from .results import tool_error as _tool_error
 from .screenshot import (
     AnnotationOptions,
-    BaselineStore,
-    DeltaEncoder,
-    annotate_screenshot,
     create_before_after,
     crop_to_element,
     diff_screenshots,
@@ -81,17 +107,6 @@ logger = logging.getLogger(__name__)
 
 # MCP Server instance
 server = Server("ui-bridge-mcp")
-client: UIBridgeClient | None = None
-baseline_store = BaselineStore()
-delta_encoder = DeltaEncoder()
-
-
-def get_client() -> UIBridgeClient:
-    """Get or create the UI Bridge client."""
-    global client
-    if client is None:
-        client = UIBridgeClient()
-    return client
 
 
 # =============================================================================
@@ -218,7 +233,7 @@ def _change_predicate(arguments: dict[str, Any]) -> dict[str, Any] | str:
         return {"anySignificantChange": True}
     if kind == "countChanged":
         return {"elementCount": {"min": arguments.get("min_count", 1)}}
-    element_id = ref_manager.resolve(arguments["element_id"])
+    element_id = runtime.ref_manager.resolve(arguments["element_id"])
     if kind == "elementChanged":
         return {
             "propertyChanged": {
@@ -241,12 +256,6 @@ def _wait_for_change_options(arguments: dict[str, Any]) -> dict[str, Any]:
     if "poll_interval" in arguments:
         options["interval"] = arguments["poll_interval"]
     return options
-
-
-def _change_count(changes: dict[str, Any], key: str) -> str:
-    """How many entries a diff lists under ``key``; UNKNOWN when it is no list."""
-    value = changes.get(key)
-    return str(len(value)) if isinstance(value, list) else "UNKNOWN"
 
 
 def _wait_for_change_result(data: Any) -> ToolResult:
@@ -802,263 +811,6 @@ def _quality_metric_lines(report: dict[str, Any], issue_limit: int) -> list[str]
     return lines
 
 
-# Lossless frames for the tools that compare pixels or crop: a lossy encoding
-# would turn its own artifacts into "changes".
-_LOSSLESS_CONTRACT = "png_strict"
-
-
-def _capture_target(arguments: dict[str, Any], tool: str) -> str | ToolResult:
-    """The ``target`` an ``sdk_*`` capture tool needs, or the error to return.
-
-    ``POST /ui-bridge/vision/capture`` with no ``target`` captures the runner's
-    own window. For a tool that names the SDK app that would be a picture of
-    the wrong thing, so the target is required rather than defaulted.
-    """
-    target = arguments.get("target")
-    if isinstance(target, str) and target.strip():
-        return target.strip()
-    return _tool_error(
-        f"Error: {tool} needs `target`: the app or device id the runner captures "
-        "(a registered app id, a paired device id, or an adb serial). Without it "
-        "the runner would capture its own window, not the SDK app."
-    )
-
-
-async def _capture_frame(
-    ui_client: UIBridgeClient,
-    target: str | None,
-    contract: str | None = None,
-) -> dict[str, Any] | ToolResult:
-    """An inline ``vision/capture`` frame, or the flagged error to return.
-
-    A lossless (``png_strict``) frame is not resized, so a large or HiDPI
-    window passes the runner's inline cap; for those the capture the runner
-    already cached is read from the answer's ``hint.url`` instead of failing.
-    """
-    resp = await ui_client.vision_capture(
-        target=target,
-        contract=contract,
-        follow_oversize=contract == _LOSSLESS_CONTRACT,
-    )
-    if not resp.success:
-        # Diagnosed only for a target, only when the runner answered (a
-        # transport failure says nothing about frame sources), and only when
-        # the frame was not taken (an oversize capture, or its cache
-        # follow-up, failing is not a frame-source failure).
-        if (
-            target is None
-            or resp.capture_taken
-            or resp.status is None
-            or resp.code == CODE_APP_UNREACHABLE
-        ):
-            cause = resp.describe_error()
-        else:
-            cause = await _diagnose_capture_failure(ui_client, target, resp)
-        return _tool_error(f"Error getting screenshot: {cause}")
-    return _as_dict(resp.data)
-
-
-# The frame source a runner advertises in ``/health`` ``visionFrameSources``
-# once it can capture a WebSocket-transport app over the app's own socket.
-_WEBSOCKET_FRAME_SOURCE = "websocket_relay"
-# The two diagnosis reads are advisory: they only explain a failure already in
-# hand, so they get a short bound rather than the client's 30 s default. A read
-# that times out leaves the capability UNKNOWN and the original error stands.
-_DIAGNOSIS_READ_TIMEOUT = 5.0
-
-
-async def _diagnose_capture_failure(
-    ui_client: UIBridgeClient, target: str, resp: UIBridgeResponse
-) -> str:
-    """Why a capture of ``target`` failed, read only AFTER it failed.
-
-    Plan 2026-11-21-vision-capture-cannot-frame-a-websocket-transport-app, D5:
-    the capture is never pre-checked, so a successful one costs no extra read.
-    A runner build without the ``websocket_relay`` frame source HTTP-GETs a
-    WebSocket app's page origin instead of using its socket, and reports
-    whatever that GET did, which names the wrong cause; that case is rewritten
-    under ``FRAME_SOURCE_MISSING`` into a sentence naming the build. A build
-    that has the source keeps its own ``code`` and message. A read that fails
-    leaves the capability UNKNOWN, and the original error (its ``[code=…]``
-    first) says so after its own words.
-    """
-    original = resp.describe_error()
-    row = await ui_client.registered_app(target, timeout=_DIAGNOSIS_READ_TIMEOUT)
-    if isinstance(row, Unknown):
-        return f"{original} (runner capability UNKNOWN ({row.reason}))"
-    # An absent ``transport`` is read as HTTP on purpose: the runner's
-    # ``AppTransport`` defaults to ``Http`` (``app_registry.rs``).
-    if row is None or row.get("transport") != "websocket":
-        return original
-    health = await ui_client.vision_frame_sources(timeout=_DIAGNOSIS_READ_TIMEOUT)
-    if isinstance(health, Unknown):
-        return f"{original} (runner capability UNKNOWN ({health.reason}))"
-    if health.sources is not None and _WEBSOCKET_FRAME_SOURCE in health.sources:
-        return original
-    build = f" (build {health.build_id})" if health.build_id else ""
-    return UIBridgeResponse(
-        success=False,
-        code=CODE_FRAME_SOURCE_MISSING,
-        status=resp.status,
-        error=(
-            f"the runner{build} cannot capture WebSocket-transport app "
-            f"'{target}': its capture route HTTP-GETs the app's page origin "
-            "instead of using the app's socket. A runner built from "
-            "qontinui-runner origin/main at or after Phase 1 of plan "
-            "2026-11-21-vision-capture-cannot-frame-a-websocket-transport-app "
-            f"captures it over the app's socket. Runner said: {original}"
-        ),
-    ).describe_error()
-
-
-# The longest edge a full-frame-sized image (a frame, a side-by-side
-# composite, a diff) is returned at: the long edge the runner's own ``claude``
-# contract bounds a capture to.
-_OVERSIZE_DISPLAY_LONG_EDGE = 1568
-
-
-def _displayable(
-    b64_png: str, kept: str, fmt: str = "png", quality: int = 85
-) -> tuple[str, str | None]:
-    """An image for the caller, bounded by its OWN size, whatever its source.
-
-    Any image whose long edge is over ``_OVERSIZE_DISPLAY_LONG_EDGE`` is
-    downscaled to it, and the returned note says so; ``kept`` tells the reader
-    what was still done at full resolution (it is caller-specific: a diff ran
-    its comparison at full size, a delta's first frame ran none). The image's
-    own size decides, not the current frame's source: a diff or composite
-    built from a stored over-cap baseline or before frame is as large as that
-    frame even when the current capture came back inline.
-
-    ``quality`` is the JPEG/WebP re-encode quality: the caller's own when it
-    asked for one (the annotated tools' ``quality``), else 85 — what
-    ``crop_to_element`` and the runner's ``claude`` contract use.
-    """
-    from PIL import Image
-
-    with Image.open(io.BytesIO(base64.b64decode(b64_png))) as img:
-        # Decode fully before trusting the header's size: truncated bytes
-        # raise here instead of being returned as an image.
-        img.load()
-        width, height = img.size
-        if max(width, height) <= _OVERSIZE_DISPLAY_LONG_EDGE:
-            return b64_png, None
-        small = img.copy()
-    small.thumbnail((_OVERSIZE_DISPLAY_LONG_EDGE, _OVERSIZE_DISPLAY_LONG_EDGE))
-    # Re-encoded in the image's own format (``fmt``), so its MIME type holds.
-    pil_format = {"jpeg": "JPEG", "webp": "WEBP"}.get(fmt, "PNG")
-    if pil_format == "JPEG" and small.mode not in ("RGB", "L"):
-        small = small.convert("RGB")
-    buf = io.BytesIO()
-    if pil_format == "PNG":
-        small.save(buf, format=pil_format)
-    else:
-        small.save(buf, format=pil_format, quality=quality)
-    note = (
-        f"NOTE: this image is DOWNSCALED to {small.width}x{small.height} from "
-        f"{width}x{height} for return (long edge over "
-        f"{_OVERSIZE_DISPLAY_LONG_EDGE}px); {kept}."
-    )
-    return base64.b64encode(buf.getvalue()).decode(), note
-
-
-def _image_problem(b64: str) -> tuple[str | None, str | None]:
-    """``(format, None)`` for a whole PNG/JPEG/WebP image, else ``(None, why)``.
-
-    Decode-only: the format is sniffed from the magic bytes and the image is
-    fully decoded (``load()``), so non-image or truncated bytes are caught
-    before anything stores, compares or returns them. Nothing is resized.
-    """
-    from PIL import Image
-
-    try:
-        raw = base64.b64decode(b64)
-    except ValueError:
-        raw = b""
-    fmt = sniff_image_format(raw[:16])
-    if fmt is None:
-        return None, (
-            "The image's format is UNKNOWN (its bytes are not PNG, JPEG or "
-            "WebP), so it is not used."
-        )
-    try:
-        with Image.open(io.BytesIO(raw)) as img:
-            img.load()
-    except Exception as e:  # PIL raises several types for undecodable bytes
-        return None, (
-            f"The {fmt} image could not be decoded ({type(e).__name__}), so it "
-            "is not used."
-        )
-    return fmt, None
-
-
-# The delta encoder keeps the previous frame's tiles; its encode runs in a
-# worker thread, so two concurrent calls are serialised here rather than left
-# to interleave their reads and writes of that state.
-_DELTA_ENCODE_LOCK = threading.Lock()
-
-
-def _encode_delta_locked(b64: str) -> dict[str, Any]:
-    """``delta_encoder.encode_delta`` under ``_DELTA_ENCODE_LOCK``."""
-    with _DELTA_ENCODE_LOCK:
-        return delta_encoder.encode_delta(b64)
-
-
-def _reset_delta_locked() -> None:
-    """``delta_encoder.reset`` under the same lock as the encode.
-
-    A reset taken outside it could land mid-encode, and that encode's final
-    write of the previous-frame tiles would then undo the reset.
-    """
-    with _DELTA_ENCODE_LOCK:
-        delta_encoder.reset()
-
-
-async def _image_problem_off_loop(b64: str) -> tuple[str | None, str | None]:
-    """``_image_problem`` in a worker thread.
-
-    The full decode of a large frame is CPU work measured in tens of
-    milliseconds or more; run on the event loop it stalls every other request
-    the server is handling. Every async caller uses this, not the bare helper.
-    """
-    return await asyncio.to_thread(_image_problem, b64)
-
-
-def _bounded_image(b64: str, kept: str) -> tuple[types.ImageContent | None, str | None]:
-    """A producer's own base64 image, bounded, with its sniffed MIME type.
-
-    Its format is read from its magic bytes, not assumed: an UNKNOWN format,
-    or bytes that do not decode, return no image and a note saying why. A
-    decodable image over the 1568px bound is downscaled (``_displayable``).
-    """
-    fmt, problem = _image_problem(b64)
-    if fmt is None:
-        return None, problem
-    try:
-        data, note = _displayable(b64, kept, fmt=fmt)
-    except Exception as e:  # PIL raises several types when a re-encode fails
-        logger.exception("bounding a %s image for return failed", fmt)
-        return None, (
-            f"The {fmt} image decoded but could not be bounded for return "
-            f"({type(e).__name__}), so it is not returned."
-        )
-    return (
-        types.ImageContent(type="image", data=data, mimeType=mime_type_for_format(fmt)),
-        note,
-    )
-
-
-def _unknown_format_text(frame: dict[str, Any], what: str) -> str:
-    """Why a frame of UNKNOWN format is not returned as an image."""
-    return (
-        f"{what}: the frame's image format is UNKNOWN (its bytes are not PNG, "
-        "JPEG or WebP), so it is not "
-        f"returned as an image. Size {frame.get('width', '?')}x"
-        f"{frame.get('height', '?')}px, runner cache key "
-        f"{frame.get('sha256') or 'unknown'}."
-    )
-
-
 # A tool that dropped ``monitor`` refuses it rather than ignoring it.
 _MONITOR_DROPPED_TOOLS = frozenset(
     {
@@ -1076,145 +828,9 @@ _MONITOR_DROPPED_TOOLS = frozenset(
 )
 
 
-def _css_viewport(snapshot: dict[str, Any]) -> tuple[int, int] | None:
-    """The CSS size element rects are measured in, or ``None`` when UNKNOWN.
-
-    Only the snapshot's own viewport says it. The frame's pixel size does not:
-    a capture contract may downscale the frame, and a HiDPI frame is larger
-    than its CSS size, so defaulting to it would draw at the wrong scale.
-    """
-    viewport = _as_dict(snapshot.get("viewport"))
-    width = viewport.get("viewportWidth")
-    height = viewport.get("viewportHeight")
-    if _number(width) and _number(height) and width > 0 and height > 0:
-        return int(width), int(height)
-    return None
-
-
-def _frame_format(frame: dict[str, Any]) -> str | None:
-    """The frame's image format, read from its own magic bytes ONLY.
-
-    The runner's ``format`` field is never used: bytes that match no known
-    magic are UNKNOWN (``None``) whatever the field says, so non-image bytes
-    are never labelled ``image/png``.
-    """
-    try:
-        head = base64.b64decode(str(frame.get("base64", ""))[:64])
-    except ValueError:
-        head = b""
-    return sniff_image_format(head)
-
-
-async def _annotated_result(
-    frame: dict[str, Any],
-    snap_data: dict[str, Any],
-    snap_elements: list[dict[str, Any]],
-    opts: AnnotationOptions,
-    design_data: list[dict[str, Any]] | None,
-) -> ToolResult:
-    """The annotated frame, or the plain one when the scale is UNKNOWN.
-
-    A frame of UNKNOWN format is an error, as it is for ``sdk_screenshot``:
-    it can be neither annotated nor returned as an image.
-
-    The compositing stays on the event loop: ``annotate_screenshot`` writes
-    the shared ref manager, which is not thread-safe. The bounding re-encode
-    after it touches no shared state, so it runs in a worker thread like
-    every other ``_displayable`` bound.
-    """
-    fmt = _frame_format(frame)
-    if fmt is None:
-        return _tool_error(_unknown_format_text(frame, "Annotated screenshot"))
-    css = _css_viewport(snap_data)
-    if css is None:
-        scale_note = (
-            "Annotation scale UNKNOWN: the snapshot reported no viewport, so "
-            "element rects cannot be placed on the "
-            f"{frame['width']}x{frame['height']}px frame."
-        )
-        return [
-            types.TextContent(
-                type="text",
-                text=f"{scale_note} Returning the plain frame, unannotated.",
-            ),
-            types.ImageContent(
-                type="image",
-                data=frame["base64"],
-                mimeType=mime_type_for_format(fmt),
-            ),
-        ]
-    annotated_b64 = annotate_screenshot(
-        frame["base64"],
-        snap_elements,
-        css[0],
-        css[1],
-        ref_manager,
-        options=opts,
-        snapshot=snap_data,
-        design_data=design_data,
-    )
-    # A scale up to 2.0 can double the frame; the 1568px bound holds here too.
-    annotated_b64, annotated_note = await asyncio.to_thread(
-        _displayable,
-        annotated_b64,
-        "annotation was drawn at full resolution",
-        fmt=opts.format,
-        quality=opts.quality,
-    )
-    result: list[types.TextContent | types.ImageContent] = [
-        types.ImageContent(
-            type="image",
-            data=annotated_b64,
-            mimeType=mime_type_for_format(opts.format),
-        )
-    ]
-    if opts.mode == "accessibility":
-        result.insert(
-            0,
-            types.TextContent(
-                type="text",
-                text="Accessibility overlay applied. Focus order numbers, "
-                "touch target warnings (orange), and missing label indicators "
-                "(pink) are drawn on the image.",
-            ),
-        )
-    if annotated_note is not None:
-        result.insert(0, types.TextContent(type="text", text=annotated_note))
-    return result
-
-
 def _percent(value: Any) -> str:
     """A 0-1 score as a percentage; UNKNOWN when the producer sent none."""
     return f"{value:.0%}" if _number(value) else "UNKNOWN"
-
-
-def _native_capture_result(data: dict[str, Any]) -> ToolResult | None:
-    """The runner's own-UI snapshot fallback, which carries no element tree.
-
-    With its UI Bridge SDK not connected, the runner answers a control snapshot
-    with a window capture, ``{source: "native_capture", elements: [], reason,
-    screenshot}`` (runner ``ui_bridge/elements.rs``). That empty list is not
-    "no elements": the element tree is UNKNOWN. ``None`` for any other snapshot.
-    """
-    if data.get("source") != "native_capture":
-        return None
-    text = (
-        "No element tree: the runner's UI Bridge SDK was not connected, so the "
-        "runner answered with a capture of its window instead."
-    )
-    if data.get("reason"):
-        text += f"\n  Reason: {data['reason']}"
-    screenshot = data.get("screenshot")
-    images: list[types.ImageContent] = []
-    if isinstance(screenshot, str) and screenshot:
-        image, note = _bounded_image(
-            screenshot, "the runner captured its window at full resolution"
-        )
-        if note is not None:
-            text += f"\n  {note}"
-        if image is not None:
-            images.append(image)
-    return _tool_error(text, images)
 
 
 def _bookmark_deleted_result(name: str, data: Any) -> ToolResult:
@@ -1238,137 +854,6 @@ def _bookmark_deleted_result(name: str, data: Any) -> ToolResult:
         f"Bookmark '{name}': whether it was deleted is UNKNOWN; the response "
         f"carried no boolean 'deleted' (got {deleted!r})."
     )
-
-
-def _diff_result(title: str, data: Any, missing: str) -> ToolResult:
-    """A change-tracking diff, or why there is none.
-
-    The SDK and the runner's own UI send a ``SemanticDiff`` (``changes:
-    {appeared, disappeared, modified}``, ui-bridge ``ai/types.ts``), or
-    ``null`` when there is nothing to diff against; ``missing`` says what that
-    means for the calling tool. The browser relay sends only element counts for
-    a bookmark diff (``{beforeCount, afterCount}``) and a stub for a scoped
-    diff (``{changes: []}``) (``react/commandHandlers.ts``). Neither says what
-    changed, so neither is rendered as a diff.
-    """
-    if data is None:
-        return _tool_error(f"{title}: no diff. {missing}")
-    result = _as_dict(data)
-    changes = result.get("changes")
-    if isinstance(changes, dict):
-        lines = [
-            f"{title}:",
-            f"  Appeared: {_change_count(changes, 'appeared')} elements",
-            f"  Disappeared: {_change_count(changes, 'disappeared')} elements",
-            f"  Modified: {_change_count(changes, 'modified')} elements",
-        ]
-        appeared = changes.get("appeared")
-        if isinstance(appeared, list) and appeared:
-            lines.append("  New elements:")
-            for element in appeared[:10]:
-                el = _as_dict(element)
-                label = el.get("description", el.get("elementId", "?"))
-                lines.append(f"    - {el.get('type', '?')} '{label}'")
-            if len(appeared) > 10:
-                lines.append(f"    ... and {len(appeared) - 10} more")
-        return _text("\n".join(lines))
-    before, after = result.get("beforeCount"), result.get("afterCount")
-    if _number(before) and _number(after):
-        return _tool_error(
-            f"{title}: what changed is UNKNOWN. This transport sends element "
-            f"counts, not a diff: {before} elements then, {after} now."
-        )
-    return _tool_error(
-        f"{title}: UNKNOWN; the response carried no diff, so this transport "
-        "does not compute one."
-    )
-
-
-# ui-bridge ai/types.ts ChangeCategory: every category the SDK's categorizer
-# produces.
-_CHANGE_CATEGORIES = frozenset(
-    {"navigation", "feedback", "data-update", "ui-state", "loading", "no-op"}
-)
-
-
-def _categorized_diff_result(data: Any) -> ToolResult:
-    """A diff categorization. A category outside ``ChangeCategory`` is UNKNOWN.
-
-    ``null`` means there was no diff to categorize. The browser relay answers
-    a stub, ``{category: 'unknown'}`` (``react/commandHandlers.ts``), which is
-    not a category the SDK produces.
-    """
-    result = _as_dict(data)
-    if not result:
-        return _tool_error("No previous diff to categorize.")
-    category = result.get("category")
-    if category not in _CHANGE_CATEGORIES:
-        return _tool_error(
-            "Diff category UNKNOWN: the response named no category the SDK "
-            f"defines (got {category!r})."
-        )
-    confidence = result.get("confidence")
-    shown = f"{confidence * 100:.0f}%" if _number(confidence) else "UNKNOWN"
-    return _text(f"Category: {category} (confidence: {shown})")
-
-
-# The browser relay answers every summarizeDiff with this fixed text
-# (react/commandHandlers.ts): it summarizes no diff. The SDK answers a missing
-# diff with an error, NO_DIFF.
-_RELAY_SUMMARY_STUB = "No diff data available"
-
-
-def _diff_summary_result(data: Any) -> ToolResult:
-    """A diff summary. No ``summary`` in the response is UNKNOWN, not "No changes"."""
-    summary = _as_dict(data).get("summary")
-    if summary == _RELAY_SUMMARY_STUB:
-        return _tool_error(
-            f"Diff summary UNKNOWN: '{_RELAY_SUMMARY_STUB}' is the browser relay's "
-            "fixed answer, not a summary of any diff (the SDK answers a missing "
-            "diff with NO_DIFF)."
-        )
-    if isinstance(summary, str):
-        return _text(summary or "(empty summary)")
-    return _tool_error(
-        f"Diff summary UNKNOWN: the response carried no summary (got {summary!r})."
-    )
-
-
-def _structured_changes_result(data: Any) -> ToolResult:
-    """A structured-change analysis (``StructuredChangeAnalysis``, ui-bridge ``ai``).
-
-    The browser relay answers a stub, ``{changes: []}``, with no
-    ``hasStructuredData`` (``react/commandHandlers.ts``): that is UNKNOWN, not
-    "no structured data".
-    """
-    result = _as_dict(data)
-    has_structured = result.get("hasStructuredData")
-    if not isinstance(has_structured, bool):
-        return _tool_error(
-            "Structured change analysis UNKNOWN: the response carried no "
-            "'hasStructuredData'; this transport does not analyze structured "
-            "changes."
-        )
-    lines = ["Structured change analysis:", f"  Has structured data: {has_structured}"]
-    tables = result.get("tableChanges")
-    if isinstance(tables, list) and tables:
-        lines.append(f"  Table changes: {len(tables)}")
-        for table in tables[:5]:
-            t = _as_dict(table)
-            lines.append(
-                f"    - {t.get('tableId', '?')}: "
-                f"+{len(t.get('addedRows') or [])} -{len(t.get('removedRows') or [])} rows"
-            )
-    lists = result.get("listChanges")
-    if isinstance(lists, list) and lists:
-        lines.append(f"  List changes: {len(lists)}")
-        for listed in lists[:5]:
-            lst = _as_dict(listed)
-            lines.append(
-                f"    - {lst.get('listId', '?')}: "
-                f"+{len(lst.get('addedItems') or [])} -{len(lst.get('removedItems') or [])} items"
-            )
-    return _text("\n".join(lines))
 
 
 _EXECUTE_WITH_DIFF_SCHEMA: dict[str, Any] = {
@@ -1767,334 +1252,6 @@ def _wait_for_targets_result(
     return _text(f"All targets idle{mode_label}: {', '.join(idle)}")
 
 
-# =============================================================================
-# Agent Mode: Compact Refs
-# =============================================================================
-
-
-class RefManager:
-    """Assigns compact refs (@e1, @e2, ...) to element IDs for agent mode."""
-
-    def __init__(self) -> None:
-        self._ref_counter = 0
-        self._ref_to_id: dict[str, str] = {}
-        self._id_to_ref: dict[str, str] = {}
-
-    def reset(self) -> None:
-        """Reset refs. Call at start of each snapshot."""
-        self._ref_counter = 0
-        self._ref_to_id.clear()
-        self._id_to_ref.clear()
-
-    def assign(self, element_id: str) -> str:
-        """Assign a compact ref to an element ID."""
-        if element_id in self._id_to_ref:
-            return self._id_to_ref[element_id]
-        self._ref_counter += 1
-        ref = f"@e{self._ref_counter}"
-        self._ref_to_id[ref] = element_id
-        self._id_to_ref[element_id] = ref
-        return ref
-
-    def resolve(self, ref_or_id: str) -> str:
-        """Resolve @eN to real ID, or pass through if already an ID."""
-        if ref_or_id.startswith("@e"):
-            resolved = self._ref_to_id.get(ref_or_id)
-            if resolved is None:
-                raise ValueError(
-                    f"Unknown ref {ref_or_id}. Take a new snapshot to refresh refs."
-                )
-            return resolved
-        return ref_or_id
-
-
-# =============================================================================
-# Agent Mode: Snapshot Diffing
-# =============================================================================
-
-
-class DiffTracker:
-    """Tracks element state between snapshots for diffing."""
-
-    TRACKED_PROPS = ("visible", "enabled", "focused", "checked", "value", "textContent")
-
-    def __init__(self) -> None:
-        self._last_elements: dict[str, dict[str, Any]] | None = None
-
-    def update_and_diff(self, elements: list[dict[str, Any]]) -> dict[str, Any] | None:
-        """Store snapshot, return diff against previous (or None if first)."""
-        new_map = {el["id"]: el for el in elements if "id" in el}
-        diff = None
-        if self._last_elements is not None:
-            diff = self._compute(self._last_elements, new_map)
-        self._last_elements = new_map
-        return diff
-
-    def _compute(
-        self, old: dict[str, dict[str, Any]], new: dict[str, dict[str, Any]]
-    ) -> dict[str, Any]:
-        appeared = [eid for eid in new if eid not in old]
-        disappeared = [eid for eid in old if eid not in new]
-        modified: list[dict[str, Any]] = []
-        for eid in new:
-            if eid in old:
-                changes = self._prop_changes(old[eid], new[eid])
-                if changes:
-                    modified.append({"id": eid, "changes": changes})
-        return {
-            "appeared": appeared,
-            "disappeared": disappeared,
-            "modified": modified,
-        }
-
-    def _prop_changes(
-        self, old_el: dict[str, Any], new_el: dict[str, Any]
-    ) -> dict[str, Any]:
-        old_state = element_state(old_el)
-        new_state = element_state(new_el)
-        changes: dict[str, Any] = {}
-        for prop in self.TRACKED_PROPS:
-            old_val = old_state.get(prop)
-            new_val = new_state.get(prop)
-            if old_val != new_val:
-                changes[prop] = {"from": old_val, "to": new_val}
-        return changes
-
-
-# Module-level singletons
-ref_manager = RefManager()
-control_diff_tracker = DiffTracker()
-sdk_diff_tracker = DiffTracker()
-
-
-# =============================================================================
-# Agent Mode: Content Boundary Markers
-# =============================================================================
-
-CONTENT_START = "<<CONTENT>>"
-CONTENT_END = "<</CONTENT>>"
-
-
-def sanitize_element_content(data: dict[str, Any]) -> dict[str, Any]:
-    """Wrap user-generated content fields in boundary markers."""
-    state = element_state(data)
-    for field in ("textContent", "innerHTML", "value"):
-        if field in state and state[field]:
-            state[field] = f"{CONTENT_START}{state[field]}{CONTENT_END}"
-    return data
-
-
-# =============================================================================
-# Agent Mode: Output Size Helpers
-# =============================================================================
-
-
-def truncate_field(text: str | None, max_len: int) -> str | None:
-    """Truncate a text field to max_len chars."""
-    if not text or len(text) <= max_len:
-        return text
-    return f"{text[:max_len]}... [{len(text)} chars total]"
-
-
-def format_action_error_info(response_data: dict[str, Any] | None) -> str:
-    """Extract errorDiff and errorImpact from an action response and format for AI.
-
-    Returns an empty string if no error information is present, or a formatted
-    summary of new/resolved errors and UI consequences.
-    """
-    if not response_data:
-        return ""
-
-    parts: list[str] = []
-
-    # Error diff: new vs resolved errors
-    error_diff = response_data.get("errorDiff")
-    if error_diff:
-        new_errors = error_diff.get("newErrors", [])
-        resolved = error_diff.get("resolvedErrors", [])
-        delta = error_diff.get("errorDelta", 0)
-
-        if new_errors or resolved:
-            diff_lines: list[str] = []
-            if new_errors:
-                diff_lines.append(f"  NEW ({len(new_errors)}):")
-                for err in new_errors[:5]:  # Cap at 5 to avoid flooding
-                    severity = err.get("severity", "unknown")
-                    reason = err.get("reason", "")
-                    event = err.get("event", {})
-                    msg = event.get(
-                        "message",
-                        (
-                            event.get("args", [""])[0]
-                            if isinstance(event.get("args"), list)
-                            else ""
-                        ),
-                    )
-                    if isinstance(msg, str) and len(msg) > 200:
-                        msg = msg[:200] + "..."
-                    diff_lines.append(f"    [{severity}] {msg}")
-                    if reason:
-                        diff_lines.append(f"           reason: {reason}")
-                if len(new_errors) > 5:
-                    diff_lines.append(f"    ... and {len(new_errors) - 5} more")
-            if resolved:
-                diff_lines.append(f"  RESOLVED ({len(resolved)}):")
-                for err in resolved[:3]:
-                    event = err.get("event", {})
-                    msg = event.get(
-                        "message",
-                        (
-                            event.get("args", [""])[0]
-                            if isinstance(event.get("args"), list)
-                            else ""
-                        ),
-                    )
-                    if isinstance(msg, str) and len(msg) > 200:
-                        msg = msg[:200] + "..."
-                    diff_lines.append(f"    {msg}")
-            if delta != 0:
-                diff_lines.append(f"  errorDelta: {'+' if delta > 0 else ''}{delta}")
-            parts.append("Error Diff:\n" + "\n".join(diff_lines))
-
-    # Error impact: UI consequences assessment
-    error_impact = response_data.get("errorImpact")
-    if error_impact:
-        impact_lines: list[str] = []
-        error_info = error_impact.get("error", {})
-        if error_info:
-            impact_lines.append(
-                f"  error: [{error_info.get('severity', '?')}] {error_info.get('message', '?')}"
-            )
-        recovery = error_impact.get("recoveryStatus")
-        if recovery:
-            impact_lines.append(f"  recoveryStatus: {recovery}")
-        consequences = error_impact.get("uiConsequences", {})
-        if consequences:
-            if consequences.get("renderBlocked"):
-                impact_lines.append("  RENDER BLOCKED (component tree crashed)")
-            if consequences.get("errorBoundaryTriggered"):
-                impact_lines.append("  Error boundary triggered")
-            removed = consequences.get("elementsRemoved", [])
-            if removed:
-                impact_lines.append(f"  elementsRemoved: {removed[:10]}")
-            added = consequences.get("elementsAdded", [])
-            if added:
-                impact_lines.append(f"  elementsAdded: {added[:10]}")
-            disabled = consequences.get("elementsDisabled", [])
-            if disabled:
-                impact_lines.append(f"  elementsDisabled: {disabled[:10]}")
-            nav = consequences.get("navigationTriggered")
-            if nav:
-                impact_lines.append(f"  navigationTriggered: {nav}")
-        if impact_lines:
-            parts.append("Error Impact:\n" + "\n".join(impact_lines))
-
-    if not parts:
-        return ""
-    return "\n\n" + "\n\n".join(parts)
-
-
-# =============================================================================
-# Formatting
-# =============================================================================
-
-
-def format_element_compact(element: dict[str, Any], ref: str) -> str:
-    """Single-line compact format for agent mode."""
-    elem_id = element.get("id", "?")
-    elem_type = element.get("type", "?")
-    label = element.get("label", "")
-    category = element.get("category", "")
-    content_meta = element.get("contentMetadata", {})
-    state = element_state(element)
-    rect = state.get("rect", {})
-
-    parts = [ref, elem_id, f"({elem_type})"]
-    if label:
-        parts.append(f'"{label}"')
-    if rect:
-        parts.append(
-            f"[{rect.get('x', 0):.0f},{rect.get('y', 0):.0f} "
-            f"{rect.get('width', 0):.0f}x{rect.get('height', 0):.0f}]"
-        )
-
-    # Content role for content elements
-    if category == "content" and content_meta:
-        content_role = content_meta.get("contentRole", "")
-        if content_role:
-            parts.append(f"content:{content_role}")
-
-    class_name = element.get("className", "")
-    if class_name:
-        truncated = class_name[:60] + ("..." if len(class_name) > 60 else "")
-        parts.append(f'class="{truncated}"')
-
-    flags: list[str] = []
-    visible = stated_visibility(state)
-    if visible is None:
-        flags.append("visibility-unknown")
-    elif not visible:
-        flags.append("hidden")
-    enabled = stated_enabled(state)
-    if enabled is None:
-        flags.append("enabled-unknown")
-    elif not enabled:
-        flags.append("disabled")
-    if state.get("value"):
-        flags.append("has-value")
-    if state.get("checked"):
-        flags.append("checked")
-    if state.get("focused"):
-        flags.append("focused")
-    if flags:
-        parts.append(" ".join(flags))
-
-    return " ".join(parts)
-
-
-def format_element_summary(element: dict[str, Any]) -> str:
-    """Format an element for display."""
-    elem_id = element.get("id", "unknown")
-    elem_type = element.get("type", "unknown")
-    label = element.get("label", "")
-    category = element.get("category", "")
-    content_meta = element.get("contentMetadata", {})
-    state = element_state(element)
-    rect = state.get("rect", {})
-    visible = stated_visibility(state)
-    enabled = stated_enabled(state)
-
-    bounds = ""
-    if rect:
-        bounds = f" @ ({rect.get('x', 0):.0f}, {rect.get('y', 0):.0f}, {rect.get('width', 0):.0f}x{rect.get('height', 0):.0f})"
-
-    status = []
-    if visible is None:
-        status.append("visibility unknown")
-    elif not visible:
-        status.append("hidden")
-    if enabled is None:
-        status.append("enabled unknown")
-    elif not enabled:
-        status.append("disabled")
-    status_str = f" [{', '.join(status)}]" if status else ""
-
-    # Include content role for content elements
-    content_str = ""
-    if category == "content" and content_meta:
-        content_role = content_meta.get("contentRole", "")
-        if content_role:
-            content_str = f" [content:{content_role}]"
-
-    class_str = ""
-    class_name = element.get("className", "")
-    if class_name:
-        truncated = class_name[:80] + ("..." if len(class_name) > 80 else "")
-        class_str = f" [class: {truncated}]"
-
-    return f"- {elem_id} ({elem_type}): {label}{bounds}{status_str}{content_str}{class_str}"
-
-
 def _format_undo_state(data: dict[str, Any] | None) -> str:
     """Format UndoRedoState data into LLM-readable text."""
     if not data:
@@ -2423,220 +1580,6 @@ def _network_wait_result(data: Any) -> ToolResult:
             ),
         )
     ]
-
-
-def format_page_header(page: dict[str, Any]) -> list[str]:
-    """Format page/route context as a concise header block."""
-    lines: list[str] = []
-    title = page.get("title", "")
-    url = page.get("url", "")
-    if title and url:
-        lines.append(f'Page: "{title}" ({url})')
-    elif title:
-        lines.append(f'Page: "{title}"')
-    elif url:
-        lines.append(f"Page: {url}")
-
-    route = page.get("route")
-    if isinstance(route, dict):
-        pattern = route.get("pattern", "")
-        params = route.get("params", {})
-        if pattern:
-            if params:
-                param_str = ", ".join(f"{k}={v}" for k, v in params.items())
-                lines.append(f"Route: {pattern} ({param_str})")
-            else:
-                lines.append(f"Route: {pattern}")
-        elif page.get("pathname"):
-            lines.append(f"Path: {page['pathname']}")
-    elif page.get("pathname"):
-        lines.append(f"Path: {page['pathname']}")
-
-    page_context = page.get("pageContext")
-    if isinstance(page_context, dict):
-        name = page_context.get("name", "")
-        section = page_context.get("section", "")
-        parts = []
-        if name:
-            parts.append(f"Name: {name}")
-        if section:
-            parts.append(f"Section: {section}")
-        if parts:
-            lines.append(", ".join(parts))
-
-    return lines
-
-
-def format_modal_header(modal_stack: dict[str, Any]) -> list[str]:
-    """Format modal/dialog stack as a concise header block."""
-    modals = modal_stack.get("modals", [])
-    if not modals:
-        return []
-    lines: list[str] = []
-    count = modal_stack.get("count", len(modals))
-    blocking = modal_stack.get("hasBlockingModal", False)
-    status = "BLOCKING" if blocking else "non-blocking"
-    lines.append(f"Modals: {count} active ({status})")
-    top = modal_stack.get("topModal")
-    if isinstance(top, dict):
-        title = top.get("title", top.get("ariaLabel", ""))
-        modal_type = top.get("type", "dialog")
-        parts = [f"  Top: [{modal_type}]"]
-        if title:
-            parts.append(f'"{title}"')
-        if top.get("escDismiss"):
-            parts.append("(ESC to dismiss)")
-        if top.get("primaryAction"):
-            parts.append(f'action="{top["primaryAction"]}"')
-        lines.append(" ".join(parts))
-    return lines
-
-
-def format_toast_header(toasts: dict[str, Any]) -> list[str]:
-    """Format toast/notification snapshot as a concise header block."""
-    active = toasts.get("active", [])
-    recent = toasts.get("recent", [])
-    if not active and not recent:
-        return []
-    lines: list[str] = []
-    if active:
-        lines.append(f"Toasts: {len(active)} active")
-        for t in active[:5]:  # Show at most 5
-            level = t.get("level", "unknown")
-            msg = t.get("message", "")
-            if len(msg) > 80:
-                msg = msg[:77] + "..."
-            lines.append(f"  [{level}] {msg}")
-    if recent:
-        lines.append(f"Recent toasts: {len(recent)} dismissed")
-        for t in recent[:3]:  # Show at most 3 recent
-            level = t.get("level", "unknown")
-            msg = t.get("message", "")
-            if len(msg) > 80:
-                msg = msg[:77] + "..."
-            lines.append(f"  [{level}] {msg} (dismissed)")
-    return lines
-
-
-def format_relationship_header(relationships: dict[str, Any]) -> list[str]:
-    """Format element relationships as a concise header block."""
-    rels = relationships.get("relationships", [])
-    count = relationships.get("count", len(rels))
-    if not rels:
-        return []
-    lines: list[str] = []
-    by_origin = relationships.get("byOrigin", {})
-    origin_parts = []
-    for origin in ("declared", "aria", "html"):
-        n = by_origin.get(origin, 0)
-        if n:
-            origin_parts.append(f"{n} {origin}")
-    origin_str = ", ".join(origin_parts) if origin_parts else str(count)
-    lines.append(f"Relationships: {count} ({origin_str})")
-    for r in rels[:10]:  # Show at most 10
-        source = r.get("sourceId", "?")
-        target = r.get("targetId", "?")
-        rel_type = r.get("type", "?")
-        origin = r.get("origin", "")
-        origin_tag = f" [{origin}]" if origin else ""
-        lines.append(f"  {source} --{rel_type}--> {target}{origin_tag}")
-    if count > 10:
-        lines.append(f"  +{count - 10} more relationships")
-    return lines
-
-
-def format_drag_drop_header(drag_drop: dict[str, Any]) -> list[str]:
-    """Format drag source & drop zone discovery as a concise header block."""
-    sources = drag_drop.get("dragSources", [])
-    zones = drag_drop.get("dropZones", [])
-    counts = drag_drop.get("count", {})
-    source_count = counts.get("dragSources", len(sources))
-    zone_count = counts.get("dropZones", len(zones))
-    if not sources and not zones:
-        return []
-    lines: list[str] = []
-    by_origin = drag_drop.get("byOrigin", {})
-    origin_parts = []
-    for origin in ("declared", "aria", "dom"):
-        n = by_origin.get(origin, 0)
-        if n:
-            origin_parts.append(f"{n} {origin}")
-    origin_str = f" ({', '.join(origin_parts)})" if origin_parts else ""
-    lines.append(f"Drag-Drop: {source_count} sources, {zone_count} zones{origin_str}")
-    if sources:
-        for s in sources[:8]:
-            sid = s.get("id", "?")
-            label = s.get("label", "")
-            data_type = s.get("dataType", "")
-            parts = [f"  drag: {sid}"]
-            if data_type:
-                parts.append(f"[{data_type}]")
-            if label and label != sid:
-                label_str = label if len(label) <= 40 else label[:37] + "..."
-                parts.append(f'"{label_str}"')
-            origin = s.get("origin", "")
-            if origin:
-                parts.append(f"({origin})")
-            lines.append(" ".join(parts))
-        if source_count > 8:
-            lines.append(f"  +{source_count - 8} more drag sources")
-    if zones:
-        for z in zones[:8]:
-            zid = z.get("id", "?")
-            label = z.get("label", "")
-            effect = z.get("effect", "")
-            is_sortable = z.get("isSortable", False)
-            contained = z.get("containedDragSources", [])
-            parts = [f"  zone: {zid}"]
-            if is_sortable:
-                parts.append("[sortable]")
-            if effect:
-                parts.append(f"effect={effect}")
-            accepts = z.get("accepts")
-            if isinstance(accepts, list) and accepts:
-                parts.append(f"accepts=[{', '.join(accepts)}]")
-            if contained:
-                parts.append(f"items={len(contained)}")
-            if label and label != zid:
-                label_str = label if len(label) <= 40 else label[:37] + "..."
-                parts.append(f'"{label_str}"')
-            origin = z.get("origin", "")
-            if origin:
-                parts.append(f"({origin})")
-            lines.append(" ".join(parts))
-        if zone_count > 8:
-            lines.append(f"  +{zone_count - 8} more drop zones")
-    return lines
-
-
-def format_undo_redo_header(undo_redo: dict[str, Any]) -> list[str]:
-    """Format undo/redo awareness as a concise header block."""
-    undo_available = undo_redo.get("undoAvailable", False)
-    redo_available = undo_redo.get("redoAvailable", False)
-    if not undo_available and not redo_available:
-        return []
-    lines: list[str] = []
-    parts: list[str] = []
-    if undo_available:
-        undo_desc = undo_redo.get("undoDescription")
-        depth = undo_redo.get("undoDepth")
-        undo_str = "Undo: available"
-        if undo_desc:
-            undo_str += f" ({undo_desc})"
-        if depth is not None:
-            undo_str += f" [{depth} steps]"
-        parts.append(undo_str)
-    if redo_available:
-        redo_desc = undo_redo.get("redoDescription")
-        depth = undo_redo.get("redoDepth")
-        redo_str = "Redo: available"
-        if redo_desc:
-            redo_str += f" ({redo_desc})"
-        if depth is not None:
-            redo_str += f" [{depth} steps]"
-        parts.append(redo_str)
-    lines.append(" | ".join(parts))
-    return lines
 
 
 def _normalize_components(raw: Any) -> list[dict[str, Any]]:
@@ -5740,7 +4683,7 @@ async def list_tools() -> list[types.Tool]:
 @server.call_tool()  # type: ignore
 async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
     """Handle tool calls. A failure is returned via ``_tool_error`` (isError)."""
-    ui_client = get_client()
+    ui_client = runtime.get_client()
 
     if name in _MONITOR_DROPPED_TOOLS and "monitor" in arguments:
         return _tool_error(
@@ -5825,7 +4768,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
                 elements = [el for el in elements if el.get("category") != "content"]
 
             # Update diff tracker (control mode)
-            control_diff_tracker.update_and_diff(elements)
+            runtime.control_diff_tracker.update_and_diff(elements)
 
             # Feature 3: Truncate content fields
             if max_content_length:
@@ -5848,7 +4791,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
 
             if agent_mode:
                 # Feature 1: Compact refs
-                ref_manager.reset()
+                runtime.ref_manager.reset()
                 mode_label = "agent mode"
                 if interactive_only:
                     mode_label += ", interactive only"
@@ -5864,7 +4807,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
                 for el_type, els in sorted(by_type.items()):
                     lines.append(f"## {el_type} ({len(els)})")
                     for el in els:
-                        ref = ref_manager.assign(el.get("id", "?"))
+                        ref = runtime.ref_manager.assign(el.get("id", "?"))
                         lines.append(format_element_compact(el, ref))
                     lines.append("")
             else:
@@ -5917,7 +4860,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             ]
 
         elif name == "ui_get_element":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             max_content_length = arguments.get("max_content_length")
             response = await ui_client.control_get_element(element_id)
             if not response.success:
@@ -5938,7 +4881,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             ]
 
         elif name == "ui_click":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             pointer = pointer_params("click", arguments)
             if isinstance(pointer, str):
                 return _tool_error(f"Error: {pointer}")
@@ -5951,7 +4894,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "ui_type":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             text = arguments["text"]
             response = await ui_client.control_type(element_id, text)
             if not response.success:
@@ -5961,7 +4904,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "ui_focus":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             response = await ui_client.control_focus(element_id)
             if not response.success:
                 return _error_result(response)
@@ -5970,7 +4913,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "ui_blur":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             response = await ui_client.control_action(element_id, "blur")
             if not response.success:
                 return _error_result(response)
@@ -5979,7 +4922,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "ui_hover":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             pointer = pointer_params("hover", arguments)
             if isinstance(pointer, str):
                 return _tool_error(f"Error: {pointer}")
@@ -5992,7 +4935,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "ui_double_click":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             pointer = pointer_params("doubleClick", arguments)
             if isinstance(pointer, str):
                 return _tool_error(f"Error: {pointer}")
@@ -6007,7 +4950,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "ui_right_click":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             pointer = pointer_params("rightClick", arguments)
             if isinstance(pointer, str):
                 return _tool_error(f"Error: {pointer}")
@@ -6020,7 +4963,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "ui_clear":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             response = await ui_client.control_action(element_id, "clear")
             if not response.success:
                 return _error_result(response)
@@ -6029,7 +4972,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "ui_select":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             value = arguments["value"]
             params = {"value": value}
             if arguments.get("by_label"):
@@ -6042,7 +4985,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "ui_scroll":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             scroll_params: dict[str, Any] = {}
             if "direction" in arguments:
                 scroll_params["direction"] = arguments["direction"]
@@ -6058,7 +5001,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "ui_check":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             response = await ui_client.control_action(element_id, "check")
             if not response.success:
                 return _error_result(response)
@@ -6067,7 +5010,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "ui_uncheck":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             response = await ui_client.control_action(element_id, "uncheck")
             if not response.success:
                 return _error_result(response)
@@ -6076,7 +5019,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "ui_toggle":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             response = await ui_client.control_action(element_id, "toggle")
             if not response.success:
                 return _error_result(response)
@@ -6085,7 +5028,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "ui_set_value":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             value = arguments["value"]
             response = await ui_client.control_action(
                 element_id, "setValue", {"value": value}
@@ -6097,13 +5040,13 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "ui_drag":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             points = drag_point_params(arguments)
             if isinstance(points, str):
                 return _tool_error(f"Error: {points}")
             params = {}
             if arguments.get("target_element_id") is not None:
-                target_id = ref_manager.resolve(arguments["target_element_id"])
+                target_id = runtime.ref_manager.resolve(arguments["target_element_id"])
                 params["target"] = {"elementId": target_id}
                 destination = target_id
             else:
@@ -6122,7 +5065,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "ui_submit":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             response = await ui_client.control_action(element_id, "submit")
             if not response.success:
                 return _error_result(response)
@@ -6131,7 +5074,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "ui_reset":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             response = await ui_client.control_action(element_id, "reset")
             if not response.success:
                 return _error_result(response)
@@ -6233,7 +5176,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
                 elements = [el for el in elements if el.get("category") != "content"]
 
             # Update diff tracker (SDK mode)
-            sdk_diff_tracker.update_and_diff(elements)
+            runtime.sdk_diff_tracker.update_and_diff(elements)
 
             # Feature 3: Truncate content fields
             if max_content_length:
@@ -6256,7 +5199,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
 
             if agent_mode:
                 # Feature 1: Compact refs
-                ref_manager.reset()
+                runtime.ref_manager.reset()
                 mode_label = "agent mode"
                 if interactive_only:
                     mode_label += ", interactive only"
@@ -6275,7 +5218,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
                 for el_type, els in sorted(sdk_by_type.items()):
                     lines.append(f"## {el_type} ({len(els)})")
                     for el in els:
-                        ref = ref_manager.assign(el.get("id", "?"))
+                        ref = runtime.ref_manager.assign(el.get("id", "?"))
                         lines.append(format_element_compact(el, ref))
                     lines.append("")
             else:
@@ -6563,13 +5506,13 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
                 )
 
             if agent_mode:
-                ref_manager.reset()
+                runtime.ref_manager.reset()
                 lines = [
                     f"SDK Elements ({total_count}){filter_desc} [agent mode]:",
                     "",
                 ]
                 for el in elements:
-                    ref = ref_manager.assign(el.get("id", "?"))
+                    ref = runtime.ref_manager.assign(el.get("id", "?"))
                     lines.append(format_element_compact(el, ref))
             else:
                 lines = [f"SDK Elements ({total_count}){filter_desc}:", ""]
@@ -6613,7 +5556,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             ]
 
         elif name == "sdk_get_element":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             max_content_length = arguments.get("max_content_length")
             response = await ui_client.sdk_element(element_id)
             if not response.success:
@@ -6634,7 +5577,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             ]
 
         elif name == "sdk_click":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             pointer = pointer_params("click", arguments)
             if isinstance(pointer, str):
                 return _tool_error(f"Error: {pointer}")
@@ -6647,7 +5590,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "sdk_type":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             text = arguments["text"]
             response = await ui_client.sdk_element_action(
                 element_id, "type", {"text": text}
@@ -6659,7 +5602,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "sdk_clear":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             response = await ui_client.sdk_element_action(element_id, "clear")
             if not response.success:
                 return _error_result(response)
@@ -6668,7 +5611,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "sdk_select":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             value = arguments["value"]
             response = await ui_client.sdk_element_action(
                 element_id, "select", {"value": value}
@@ -6680,7 +5623,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "sdk_focus":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             response = await ui_client.sdk_element_action(element_id, "focus")
             if not response.success:
                 return _error_result(response)
@@ -6689,7 +5632,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "sdk_blur":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             response = await ui_client.sdk_element_action(element_id, "blur")
             if not response.success:
                 return _error_result(response)
@@ -6698,7 +5641,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "sdk_hover":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             pointer = pointer_params("hover", arguments)
             if isinstance(pointer, str):
                 return _tool_error(f"Error: {pointer}")
@@ -6711,7 +5654,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "sdk_double_click":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             pointer = pointer_params("doubleClick", arguments)
             if isinstance(pointer, str):
                 return _tool_error(f"Error: {pointer}")
@@ -6726,7 +5669,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "sdk_right_click":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             pointer = pointer_params("rightClick", arguments)
             if isinstance(pointer, str):
                 return _tool_error(f"Error: {pointer}")
@@ -6741,7 +5684,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "sdk_scroll":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             sdk_scroll_params: dict[str, Any] = {}
             if "direction" in arguments:
                 sdk_scroll_params["direction"] = arguments["direction"]
@@ -6764,7 +5707,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "sdk_check":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             response = await ui_client.sdk_element_action(element_id, "check")
             if not response.success:
                 return _error_result(response)
@@ -6773,7 +5716,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "sdk_uncheck":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             response = await ui_client.sdk_element_action(element_id, "uncheck")
             if not response.success:
                 return _error_result(response)
@@ -6782,7 +5725,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "sdk_toggle":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             response = await ui_client.sdk_element_action(element_id, "toggle")
             if not response.success:
                 return _error_result(response)
@@ -6791,7 +5734,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "sdk_set_value":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             value = arguments["value"]
             response = await ui_client.sdk_element_action(
                 element_id, "setValue", {"value": value}
@@ -6803,13 +5746,13 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "sdk_drag":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             points = drag_point_params(arguments)
             if isinstance(points, str):
                 return _tool_error(f"Error: {points}")
             params = {}
             if arguments.get("target_element_id") is not None:
-                target_id = ref_manager.resolve(arguments["target_element_id"])
+                target_id = runtime.ref_manager.resolve(arguments["target_element_id"])
                 params["target"] = {"elementId": target_id}
                 destination = target_id
             else:
@@ -6826,7 +5769,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "sdk_submit":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             response = await ui_client.sdk_element_action(element_id, "submit")
             if not response.success:
                 return _error_result(response)
@@ -6835,7 +5778,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "sdk_reset":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             response = await ui_client.sdk_element_action(element_id, "reset")
             if not response.success:
                 return _error_result(response)
@@ -7459,13 +6402,13 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             if fallback is not None:
                 return fallback
             elements = data.get("elements", [])
-            diff = control_diff_tracker.update_and_diff(elements)
+            diff = runtime.control_diff_tracker.update_and_diff(elements)
             if diff is None:
                 return _tool_error(
                     "No previous snapshot to diff against. Call ui_snapshot first."
                 )
             return [
-                types.TextContent(type="text", text=_format_diff(diff, ref_manager))
+                types.TextContent(type="text", text=_format_diff(diff, runtime.ref_manager))
             ]
 
         elif name == "sdk_diff":
@@ -7474,18 +6417,18 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
                 return _error_result(response)
             data = response.data or {}
             elements = data.get("elements", [])
-            diff = sdk_diff_tracker.update_and_diff(elements)
+            diff = runtime.sdk_diff_tracker.update_and_diff(elements)
             if diff is None:
                 return _tool_error(
                     "No previous snapshot to diff against. Call sdk_snapshot first."
                 )
             return [
-                types.TextContent(type="text", text=_format_diff(diff, ref_manager))
+                types.TextContent(type="text", text=_format_diff(diff, runtime.ref_manager))
             ]
 
         # Agent Mode: Annotated Screenshots
         elif name == "ui_annotated_screenshot":
-            opts = _build_annotation_options(arguments, ref_manager)
+            opts = _build_annotation_options(arguments, runtime.ref_manager)
             # Get full snapshot for element positions + modal/viewport context
             snap_resp = await ui_client.control_snapshot()
             if not snap_resp.success:
@@ -7514,7 +6457,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             target = _capture_target(arguments, name)
             if not isinstance(target, str):
                 return target
-            opts = _build_annotation_options(arguments, ref_manager)
+            opts = _build_annotation_options(arguments, runtime.ref_manager)
             # Get full snapshot
             snap_resp = await ui_client.sdk_snapshot()
             if not snap_resp.success:
@@ -7540,7 +6483,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
 
         # Element-level screenshots
         elif name in ("ui_element_screenshot", "sdk_element_screenshot"):
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             padding = arguments.get("padding", 16)
             # Clamped as the annotated tools clamp it.
             scale = max(0.25, min(2.0, float(arguments.get("scale", 1.0))))
@@ -7632,11 +6575,11 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             _, baseline_problem = await _image_problem_off_loop(frame["base64"])
             if baseline_problem is not None:
                 return _tool_error(f"Baseline '{key}' not saved: {baseline_problem}")
-            baseline_store.save_baseline(key, base64.b64decode(frame["base64"]))
+            runtime.baseline_store.save_baseline(key, base64.b64decode(frame["base64"]))
             return [types.TextContent(type="text", text=f"Baseline saved: '{key}'")]
 
         elif name == "sdk_screenshot_baseline_list":
-            keys = baseline_store.list_baselines()
+            keys = runtime.baseline_store.list_baselines()
             if not keys:
                 return [types.TextContent(type="text", text="No baselines saved.")]
             lines = [f"Saved baselines ({len(keys)}):"]
@@ -7651,7 +6594,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             if not isinstance(target, str):
                 return target
 
-            baseline_bytes = baseline_store.get_baseline(key)
+            baseline_bytes = runtime.baseline_store.get_baseline(key)
             if baseline_bytes is None:
                 return _tool_error(
                     f"No baseline found for '{key}'. Save one first with sdk_screenshot_baseline_save."
@@ -7706,7 +6649,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             _, before_problem = await _image_problem_off_loop(screenshot_b64)
             if before_problem is not None:
                 return _tool_error(f"'Before' screenshot not saved: {before_problem}")
-            baseline_store.save_before(base64.b64decode(screenshot_b64))
+            runtime.baseline_store.save_before(base64.b64decode(screenshot_b64))
             return [
                 types.TextContent(
                     type="text",
@@ -7720,7 +6663,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
                 return target
             layout = arguments.get("layout", "side-by-side")
 
-            before_bytes = baseline_store.get_before()
+            before_bytes = runtime.baseline_store.get_before()
             if before_bytes is None:
                 return _tool_error(
                     "No 'before' screenshot saved. Call sdk_screenshot_before first."
@@ -7767,7 +6710,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
                 if image_note is not None:
                     summary += f"\n[{image_name}] {image_note}"
 
-            baseline_store.clear_before()
+            runtime.baseline_store.clear_before()
 
             return [
                 types.TextContent(type="text", text=summary),
@@ -7885,7 +6828,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
 
             if element_id:
                 # Resolve ref if needed
-                element_id = ref_manager.resolve(element_id)
+                element_id = runtime.ref_manager.resolve(element_id)
                 response = await ui_client.sdk_design_element_styles(element_id)
                 if not response.success:
                     return _tool_error(f"Error: {response.describe_error()}")
@@ -7950,7 +6893,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
                 return [types.TextContent(type="text", text="\n".join(result_lines))]
 
         elif name == "sdk_design_state_styles":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             states = arguments.get("states")
             response = await ui_client.sdk_design_state_styles(element_id, states)
             if not response.success:
@@ -8866,7 +7809,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             )
 
         elif name == "sdk_execute_with_diff":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             request_body = _execute_with_diff_request(element_id, arguments)
             if isinstance(request_body, str):
                 return _tool_error(f"Error: {request_body}")
@@ -9046,7 +7989,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             )
 
         elif name == "ui_execute_with_diff":
-            element_id = ref_manager.resolve(arguments["element_id"])
+            element_id = runtime.ref_manager.resolve(arguments["element_id"])
             request_body = _execute_with_diff_request(element_id, arguments)
             if isinstance(request_body, str):
                 return _tool_error(f"Error: {request_body}")
@@ -9253,53 +8196,6 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
     except Exception as e:
         logger.exception(f"Error calling tool {name}")
         return _tool_error(f"Error: {str(e)}")
-
-
-# =============================================================================
-# Agent Mode Helper Functions
-# =============================================================================
-
-
-def _format_diff(diff: dict[str, Any], rm: RefManager) -> str:
-    """Format a snapshot diff for display."""
-    appeared = diff.get("appeared", [])
-    disappeared = diff.get("disappeared", [])
-    modified = diff.get("modified", [])
-
-    if not appeared and not disappeared and not modified:
-        return "No changes detected."
-
-    lines = ["UI Diff:"]
-
-    if appeared:
-        refs = []
-        for eid in appeared:
-            ref = rm._id_to_ref.get(eid)
-            refs.append(f"{ref} ({eid})" if ref else eid)
-        lines.append(f"Appeared ({len(appeared)}): {', '.join(refs)}")
-
-    if disappeared:
-        refs = []
-        for eid in disappeared:
-            ref = rm._id_to_ref.get(eid)
-            refs.append(f"{ref} ({eid})" if ref else eid)
-        lines.append(f"Disappeared ({len(disappeared)}): {', '.join(refs)}")
-
-    if modified:
-        lines.append(f"Modified ({len(modified)}):")
-        for m in modified:
-            eid = m["id"]
-            ref = rm._id_to_ref.get(eid)
-            label = f"  {ref} ({eid})" if ref else f"  {eid}"
-            changes = m["changes"]
-            change_parts = []
-            for prop, vals in changes.items():
-                from_val = repr(vals["from"])
-                to_val = repr(vals["to"])
-                change_parts.append(f"{prop} {from_val} -> {to_val}")
-            lines.append(f"{label}: {', '.join(change_parts)}")
-
-    return "\n".join(lines)
 
 
 def _build_annotation_options(

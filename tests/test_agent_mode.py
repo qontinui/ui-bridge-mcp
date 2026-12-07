@@ -6,16 +6,16 @@ from typing import Any
 
 import pytest
 
-from ui_bridge_mcp.server import (
+from ui_bridge_mcp.agent_view import (
     CONTENT_END,
     CONTENT_START,
     DiffTracker,
     RefManager,
-    _format_diff,
     format_element_compact,
     sanitize_element_content,
     truncate_field,
 )
+from ui_bridge_mcp.diff_render import _format_diff
 
 # =============================================================================
 # Sample data helpers

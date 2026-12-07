@@ -24,6 +24,8 @@ import pytest
 from mcp import types
 from PIL import Image
 
+import ui_bridge_mcp.capture as capture
+import ui_bridge_mcp.runtime as runtime
 import ui_bridge_mcp.server as server_mod
 from ui_bridge_mcp.client import UIBridgeClient
 from ui_bridge_mcp.screenshot import BaselineStore, DeltaEncoder
@@ -101,9 +103,9 @@ def _install(monkeypatch: pytest.MonkeyPatch, runner: Runner) -> UIBridgeClient:
     monkeypatch.delenv("QONTINUI_RUNNER_HOST", raising=False)
     c = UIBridgeClient(host="127.0.0.1", port=1)
     c._client = httpx.AsyncClient(transport=httpx.MockTransport(runner.handler))
-    monkeypatch.setattr(server_mod, "client", c)
-    monkeypatch.setattr(server_mod, "baseline_store", BaselineStore())
-    monkeypatch.setattr(server_mod, "delta_encoder", DeltaEncoder())
+    monkeypatch.setattr(runtime, "client", c)
+    monkeypatch.setattr(runtime, "baseline_store", BaselineStore())
+    monkeypatch.setattr(runtime, "delta_encoder", DeltaEncoder())
     return c
 
 
@@ -111,8 +113,8 @@ def _call(
     name: str, arguments: dict[str, Any], runner: Runner | None = None
 ) -> tuple[list[Any], bool]:
     """Call a tool. ``runner`` re-arms the mocked transport a prior call closed."""
-    if runner is not None and server_mod.client is not None:
-        server_mod.client._client = httpx.AsyncClient(
+    if runner is not None and runtime.client is not None:
+        runtime.client._client = httpx.AsyncClient(
             transport=httpx.MockTransport(runner.handler)
         )
 
@@ -120,8 +122,8 @@ def _call(
         try:
             result: Any = await server_mod.call_tool(name, arguments)
         finally:
-            if server_mod.client is not None:
-                await server_mod.client.close()
+            if runtime.client is not None:
+                await runtime.client.close()
         if isinstance(result, types.CallToolResult):
             return list(result.content), bool(result.isError)
         return list(result), False
@@ -1050,7 +1052,7 @@ def test_annotation_scales_css_rects_onto_a_downscaled_frame(
         captured["size"] = (width, height)
         return b64
 
-    monkeypatch.setattr(server_mod, "annotate_screenshot", fake_annotate)
+    monkeypatch.setattr(capture, "annotate_screenshot", fake_annotate)
     items, is_error = _call("ui_annotated_screenshot", {})
     assert not is_error, _text(items)
     assert captured["size"] == (80, 40)
@@ -1394,7 +1396,7 @@ def test_truncated_cached_capture_is_refused(monkeypatch: pytest.MonkeyPatch) ->
     assert is_error
     assert "is not a decodable image" in _text(items)
     assert "Baseline saved" not in _text(items)
-    assert server_mod.baseline_store.get_baseline("home") is None
+    assert runtime.baseline_store.get_baseline("home") is None
 
 
 def test_delta_first_frame_with_no_image_is_an_error(
@@ -1469,7 +1471,7 @@ def test_bad_frame_is_never_stored(
     assert is_error
     assert expect in _text(items)
     assert "saved: '" not in _text(items) and "captured." not in _text(items)
-    assert stored(server_mod.baseline_store) is None
+    assert stored(runtime.baseline_store) is None
 
 
 @pytest.mark.parametrize(
@@ -1498,14 +1500,14 @@ def test_bad_current_frame_is_not_compared(
     runner = Runner({CAPTURE: {**_frame(frame_b64), "format": "png"}})
     _install(monkeypatch, runner)
     good = base64.b64decode(_png())
-    server_mod.baseline_store.save_baseline("home", good)
-    server_mod.baseline_store.save_before(good)
+    runtime.baseline_store.save_baseline("home", good)
+    runtime.baseline_store.save_before(good)
     items, is_error = _call(tool, {**arguments, "target": "web"})
     assert is_error
     assert expect in _text(items)
     assert _images(items) == []
     # The stored 'before' frame survives a refused comparison.
-    assert server_mod.baseline_store.get_before() == good
+    assert runtime.baseline_store.get_before() == good
 
 
 # ---------------------------------------------------------------------------
@@ -1514,20 +1516,29 @@ def test_bad_current_frame_is_not_compared(
 
 
 def _record_threads(
-    monkeypatch: pytest.MonkeyPatch, owner: Any, names: list[str]
+    monkeypatch: pytest.MonkeyPatch, owners: Any, names: list[str]
 ) -> dict[str, list[str]]:
-    """Wrap ``owner.<name>`` so each call records the thread it ran on."""
+    """Wrap ``<name>`` on each owner module that binds it, recording the thread of each call.
+
+    A name server.py imports from ``capture`` is bound in both modules, and
+    each caller reads its own binding, so both are wrapped.
+    """
     import threading
 
+    modules = owners if isinstance(owners, tuple) else (owners,)
     seen: dict[str, list[str]] = {n: [] for n in names}
     for n in names:
-        real = getattr(owner, n)
+        bound = [m for m in modules if hasattr(m, n)]
+        assert bound, f"{n} is bound in none of {modules}"
 
-        def wrapper(*a: Any, _n: str = n, _real: Any = real, **k: Any) -> Any:
-            seen[_n].append(threading.current_thread().name)
-            return _real(*a, **k)
+        for module in bound:
+            real = getattr(module, n)
 
-        monkeypatch.setattr(owner, n, wrapper)
+            def wrapper(*a: Any, _n: str = n, _real: Any = real, **k: Any) -> Any:
+                seen[_n].append(threading.current_thread().name)
+                return _real(*a, **k)
+
+            monkeypatch.setattr(module, n, wrapper)
     return seen
 
 
@@ -1545,7 +1556,7 @@ def test_frame_decode_check_runs_off_the_event_loop(
 ) -> None:
     """The full decode of a captured frame must not run on the loop thread."""
     _install(monkeypatch, Runner({CAPTURE: _frame()}))
-    seen = _record_threads(monkeypatch, server_mod, ["_image_problem"])
+    seen = _record_threads(monkeypatch, (server_mod, capture), ["_image_problem"])
     items, is_error = _call(
         "sdk_screenshot_baseline_save", {"baseline_key": "k", "target": "web"}
     )
@@ -1564,7 +1575,7 @@ def test_diff_image_work_runs_off_the_event_loop(
     )
     assert not is_error, _text(items)
     seen = _record_threads(
-        monkeypatch, server_mod, ["_image_problem", "diff_screenshots", "_displayable"]
+        monkeypatch, (server_mod, capture), ["_image_problem", "diff_screenshots", "_displayable"]
     )
     items, is_error = _call(
         "sdk_screenshot_diff", {"baseline_key": "k", "target": "web"}, runner
@@ -1579,13 +1590,13 @@ def test_before_after_image_work_runs_off_the_event_loop(
     """The before decode, the composite, the diff and the bounding run off the loop."""
     runner = Runner({CAPTURE: _frame()})
     _install(monkeypatch, runner)
-    seen_before = _record_threads(monkeypatch, server_mod, ["_image_problem"])
+    seen_before = _record_threads(monkeypatch, (server_mod, capture), ["_image_problem"])
     items, is_error = _call("sdk_screenshot_before", {"target": "web"})
     assert not is_error, _text(items)
     _assert_all_off_loop(seen_before)
     seen = _record_threads(
         monkeypatch,
-        server_mod,
+        (server_mod, capture),
         ["create_before_after", "diff_screenshots", "_displayable"],
     )
     items, is_error = _call("sdk_screenshot_after", {"target": "web"}, runner)
@@ -1598,9 +1609,9 @@ def test_delta_encode_runs_off_the_event_loop(
 ) -> None:
     """The delta encoder and the first frame's bounding run in worker threads."""
     _install(monkeypatch, Runner({CAPTURE: _frame()}))
-    seen = _record_threads(monkeypatch, server_mod, ["_displayable"])
+    seen = _record_threads(monkeypatch, (server_mod, capture), ["_displayable"])
     seen.update(
-        _record_threads(monkeypatch, server_mod.delta_encoder, ["encode_delta"])
+        _record_threads(monkeypatch, runtime.delta_encoder, ["encode_delta"])
     )
     items, is_error = _call("sdk_screenshot_delta", {"target": "web"})
     assert not is_error, _text(items)
@@ -1623,7 +1634,7 @@ def test_native_capture_fallback_is_bounded_off_the_event_loop(
             }
         ),
     )
-    seen = _record_threads(monkeypatch, server_mod, ["_bounded_image"])
+    seen = _record_threads(monkeypatch, (server_mod, capture), ["_bounded_image"])
     items, _ = _call("ui_snapshot", {})
     assert _images(items)
     _assert_all_off_loop(seen)
@@ -1649,7 +1660,7 @@ def test_a_failed_bounding_reencode_is_reported_through_the_tool(
             }
         ),
     )
-    monkeypatch.setattr(server_mod, "_displayable", boom)
+    monkeypatch.setattr(capture, "_displayable", boom)
     items, is_error = _call("ui_snapshot", {})
     assert is_error
     assert not _images(items)
@@ -1674,7 +1685,7 @@ def test_delta_reset_and_encode_both_take_the_encoder_lock(
         def __exit__(self, *_exc: object) -> None:
             real.release()
 
-    monkeypatch.setattr(server_mod, "_DELTA_ENCODE_LOCK", RecordingLock())
+    monkeypatch.setattr(capture, "_DELTA_ENCODE_LOCK", RecordingLock())
     items, is_error = _call("sdk_screenshot_delta", {"target": "web", "reset": True})
     assert not is_error, _text(items)
     assert len(entered) == 2, entered  # the reset, then the encode
@@ -1698,8 +1709,8 @@ def test_annotated_bound_runs_off_the_loop_and_compositing_stays_on_it(
     import threading
 
     _install(monkeypatch, Runner({snapshot_route: _SNAPSHOT, CAPTURE: _frame()}))
-    seen = _record_threads(monkeypatch, server_mod, ["_displayable"])
-    composited = _record_threads(monkeypatch, server_mod, ["annotate_screenshot"])
+    seen = _record_threads(monkeypatch, (server_mod, capture), ["_displayable"])
+    composited = _record_threads(monkeypatch, (server_mod, capture), ["annotate_screenshot"])
     items, is_error = _call(tool, arguments)
     assert not is_error, _text(items)
     assert _images(items)
@@ -1724,7 +1735,7 @@ def test_ui_diff_native_capture_fallback_is_bounded_off_the_event_loop(
             }
         ),
     )
-    seen = _record_threads(monkeypatch, server_mod, ["_bounded_image"])
+    seen = _record_threads(monkeypatch, (server_mod, capture), ["_bounded_image"])
     items, _ = _call("ui_diff", {})
     assert "No element tree:" in _text(items)
     assert _images(items)
@@ -1746,7 +1757,7 @@ def test_element_crop_runs_off_the_event_loop(
 ) -> None:
     """The crop and its bounding both run in worker threads."""
     _install(monkeypatch, Runner({snapshot_route: _SNAPSHOT, CAPTURE: _frame()}))
-    seen = _record_threads(monkeypatch, server_mod, ["crop_to_element", "_displayable"])
+    seen = _record_threads(monkeypatch, (server_mod, capture), ["crop_to_element", "_displayable"])
     items, is_error = _call(tool, {**arguments, "element_id": "btn", "padding": 0})
     assert not is_error, _text(items)
     assert _images(items)
@@ -1758,7 +1769,7 @@ def test_diagnosis_evidence_image_is_bounded_off_the_event_loop(
 ) -> None:
     """The stuck-screen evidence screenshot is decoded and bounded off the loop."""
     _install(monkeypatch, _stuck_runner(_png()))
-    seen = _record_threads(monkeypatch, server_mod, ["_bounded_image"])
+    seen = _record_threads(monkeypatch, (server_mod, capture), ["_bounded_image"])
     items, is_error = _call("diagnose_stuck_screen", {})
     assert not is_error, _text(items)
     assert _images(items)

@@ -14,7 +14,8 @@ from typing import Any
 
 import pytest
 
-import ui_bridge_mcp.server as server_mod
+import ui_bridge_mcp.agent_view as agent_view
+import ui_bridge_mcp.runtime as runtime
 
 from .mcp_session import answering, call, text
 
@@ -129,9 +130,9 @@ def test_options_are_wait_for_change_options(
 def test_element_ref_is_resolved(
     tool: str, path: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    refs = server_mod.RefManager()
+    refs = agent_view.RefManager()
     ref = refs.assign("dialog-1")
-    monkeypatch.setattr(server_mod, "ref_manager", refs)
+    monkeypatch.setattr(runtime, "ref_manager", refs)
     runner = answering(monkeypatch, {path: {"success": True, "data": DIFF}})
     call(tool, {"predicate_type": "elementDisappeared", "element_id": ref})
     assert runner.bodies(path)[0]["predicate"] == {"elementDisappeared": "dialog-1"}

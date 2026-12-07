@@ -26,6 +26,7 @@ import pytest
 from mcp import types
 from PIL import Image
 
+import ui_bridge_mcp.runtime as runtime
 import ui_bridge_mcp.server as server_mod
 from ui_bridge_mcp.client import UIBridgeClient
 
@@ -65,7 +66,7 @@ def test_call_tool_sdk_screenshot_captures_through_vision_route(
     monkeypatch.delenv("QONTINUI_RUNNER_HOST", raising=False)
     runner_client = UIBridgeClient(host="127.0.0.1", port=1)
     runner_client._client = httpx.AsyncClient(transport=httpx.MockTransport(transport))
-    monkeypatch.setattr(server_mod, "client", runner_client)
+    monkeypatch.setattr(runtime, "client", runner_client)
 
     async def go() -> Any:
         try:

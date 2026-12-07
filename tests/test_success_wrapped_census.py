@@ -16,7 +16,8 @@ from typing import Any
 import httpx
 import pytest
 
-import ui_bridge_mcp.server as server_mod
+import ui_bridge_mcp.agent_view as agent_view
+import ui_bridge_mcp.runtime as runtime
 from ui_bridge_mcp.client import UIBridgeClient
 
 from .mcp_session import FakeRunner, answering, call, text
@@ -189,7 +190,7 @@ def test_window_capture_fallback_is_not_zero_elements(
     tool: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """runner ui_bridge/elements.rs: an empty list here means UNKNOWN, not none."""
-    monkeypatch.setattr(server_mod, "control_diff_tracker", server_mod.DiffTracker())
+    monkeypatch.setattr(runtime, "control_diff_tracker", agent_view.DiffTracker())
     answering(monkeypatch, {"/ui-bridge/control/snapshot": NATIVE_CAPTURE})
     result = call(tool, {})
     assert result.isError is True
@@ -203,7 +204,7 @@ def test_window_capture_does_not_feed_the_diff_tracker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fed the empty list, the next ui_diff would report every element gone."""
-    monkeypatch.setattr(server_mod, "control_diff_tracker", server_mod.DiffTracker())
+    monkeypatch.setattr(runtime, "control_diff_tracker", agent_view.DiffTracker())
     answering(monkeypatch, {"/ui-bridge/control/snapshot": NATIVE_CAPTURE})
     call("ui_diff", {})
     answering(

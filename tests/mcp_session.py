@@ -17,6 +17,7 @@ import pytest
 from mcp import types
 from mcp.shared.memory import create_connected_server_and_client_session
 
+import ui_bridge_mcp.runtime as runtime
 import ui_bridge_mcp.server as server_mod
 from ui_bridge_mcp.client import UIBridgeClient
 
@@ -61,7 +62,7 @@ def install(
     client = UIBridgeClient(host="127.0.0.1", port=port)
     if runner is not None:
         client._client = httpx.AsyncClient(transport=httpx.MockTransport(runner))
-    monkeypatch.setattr(server_mod, "client", client)
+    monkeypatch.setattr(runtime, "client", client)
     return runner
 
 
@@ -84,8 +85,8 @@ def call(name: str, arguments: dict[str, Any]) -> types.CallToolResult:
             ) as session:
                 return await session.call_tool(name, arguments)
         finally:
-            if server_mod.client is not None:
-                await server_mod.client.close()
+            if runtime.client is not None:
+                await runtime.client.close()
 
     return asyncio.run(go())
 

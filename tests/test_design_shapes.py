@@ -23,6 +23,7 @@ import httpx
 import pytest
 from mcp import types
 
+import ui_bridge_mcp.runtime as runtime
 import ui_bridge_mcp.server as server_mod
 from ui_bridge_mcp.client import UIBridgeClient
 
@@ -155,8 +156,8 @@ def _call(name: str, arguments: dict[str, Any]) -> tuple[str, bool]:
         try:
             result: Any = await server_mod.call_tool(name, arguments)
         finally:
-            if server_mod.client is not None:
-                await server_mod.client.close()
+            if runtime.client is not None:
+                await runtime.client.close()
         is_error = isinstance(result, types.CallToolResult) and bool(result.isError)
         items = result.content if isinstance(result, types.CallToolResult) else result
         return "\n".join(getattr(item, "text", "") for item in items), is_error
@@ -173,7 +174,7 @@ def test_design_audit_reads_summary_counts_and_lists_results(
 ) -> None:
     """Regression: ``summary.errors`` as an int raised ``TypeError``."""
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: _AUDIT})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: _AUDIT})
     )
     text, is_error = _call("sdk_design_audit", {})
     assert not is_error, text
@@ -206,7 +207,7 @@ def test_design_audit_discloses_a_selection_the_element_limit_cut(
         "unreadableElementCount": 3,
     }
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, is_error = _call("sdk_design_audit", {})
     assert not is_error, text
@@ -220,7 +221,7 @@ def test_design_audit_discloses_a_selection_the_element_limit_cut(
     assert "Elements: 250" not in text
 
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, _ = _call(
         "sdk_design_review",
@@ -234,7 +235,7 @@ def test_design_audit_missing_summary_is_unknown_not_zero(
 ) -> None:
     report = {k: v for k, v in _AUDIT.items() if k != "summary"}
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, is_error = _call("sdk_design_audit", {})
     assert not is_error, text
@@ -247,7 +248,7 @@ def test_design_audit_missing_results_is_unknown(
 ) -> None:
     report = {k: v for k, v in _AUDIT.items() if k != "results"}
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, is_error = _call("sdk_design_audit", {})
     # Flagged like every other unreadable audit; the counts are kept.
@@ -261,7 +262,7 @@ def test_design_review_audit_block_reads_summary_counts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: _AUDIT})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: _AUDIT})
     )
     text, is_error = _call(
         "sdk_design_review",
@@ -326,7 +327,7 @@ def test_heuristic_audit_with_issues_is_an_answer(
 ) -> None:
     """Regression: every heuristic answer rendered as ``Style audit UNKNOWN``."""
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: _HEURISTIC_AUDIT})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: _HEURISTIC_AUDIT})
     )
     text, is_error = _call("sdk_design_audit", {})
     assert not is_error, text
@@ -385,7 +386,7 @@ def test_heuristic_audit_clean_lists_coverage_not_measured(
         ],
     }
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, is_error = _call("sdk_design_audit", {})
     assert not is_error, text
@@ -412,7 +413,7 @@ def test_heuristic_audit_discloses_truncation(
         "resultsTruncated": True,
     }
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, is_error = _call("sdk_design_audit", {})
     assert not is_error, text
@@ -433,7 +434,7 @@ def test_heuristic_audit_without_coverage_says_not_reported(
     report["issues"] = []
     report["listableResults"] = 0
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, is_error = _call("sdk_design_audit", {})
     assert not is_error, text
@@ -450,7 +451,7 @@ def test_heuristic_audit_names_heuristics_with_no_coverage_row(
         "heuristicCoverage": _HEURISTIC_AUDIT["heuristicCoverage"][:2],
     }
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, _ = _call("sdk_design_audit", {})
     assert ("  no coverage row for: font-size, touch-target (coverage unknown)") in text
@@ -461,7 +462,7 @@ def test_heuristic_audit_missing_issues_is_unknown(
 ) -> None:
     report = {k: v for k, v in _HEURISTIC_AUDIT.items() if k != "issues"}
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, is_error = _call("sdk_design_audit", {})
     # Flagged like every other unreadable audit; reason and selection kept.
@@ -477,7 +478,7 @@ def test_style_guide_audit_still_renders_as_style_guide(
 ) -> None:
     """The mode branch leaves the style-guide renderer as it was."""
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: _AUDIT})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: _AUDIT})
     )
     text, is_error = _call("sdk_design_audit", {})
     assert not is_error, text
@@ -491,7 +492,7 @@ def test_audit_with_no_mode_and_no_counts_is_unknown(
 ) -> None:
     report = {"issues": [{"element": "a", "issue": "b", "severity": "info"}]}
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, is_error = _call("sdk_design_audit", {})
     assert is_error
@@ -506,7 +507,7 @@ def test_audit_with_an_unknown_mode_is_unknown(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: {"mode": "vibes"}})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: {"mode": "vibes"}})
     )
     text, is_error = _call("sdk_design_audit", {})
     assert is_error
@@ -517,7 +518,7 @@ def test_heuristic_audit_header_names_the_heuristics_this_server_knows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: _HEURISTIC_AUDIT})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: _HEURISTIC_AUDIT})
     )
     text, _ = _call("sdk_design_audit", {})
     assert text.startswith(
@@ -535,7 +536,7 @@ def test_heuristic_audit_discloses_the_tool_side_cut(
     ]
     report = {**_HEURISTIC_AUDIT, "issues": issues, "listableResults": 23}
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, is_error = _call("sdk_design_audit", {})
     assert not is_error, text
@@ -551,7 +552,7 @@ def test_heuristic_audit_truncated_without_listable_count(
     report = {k: v for k, v in _HEURISTIC_AUDIT.items() if k != "listableResults"}
     report.update(maxResults=2, resultsTruncated=True)
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, _ = _call("sdk_design_audit", {})
     assert (
@@ -573,7 +574,7 @@ def test_heuristic_coverage_row_with_no_status_is_listed(
 ) -> None:
     report = _with_rows({"heuristic": "font-size", "checked": 5, "notMeasured": 0})
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, _ = _call("sdk_design_audit", {})
     assert "  font-size: unknown (checked 5, not measured 0)" in text
@@ -588,7 +589,7 @@ def test_heuristic_coverage_measured_row_with_unmeasured_elements_is_listed(
         {"heuristic": "contrast", "status": "measured", "checked": 5, "notMeasured": 2}
     )
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, _ = _call("sdk_design_audit", {})
     assert "  contrast: measured (checked 5, not measured 2)" in text
@@ -600,7 +601,7 @@ def test_heuristic_coverage_measured_row_without_a_count_is_listed(
 ) -> None:
     report = _with_rows({"heuristic": "contrast", "status": "measured", "checked": 5})
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, _ = _call("sdk_design_audit", {})
     assert "  contrast: measured (checked 5, not measured unknown)" in text
@@ -612,7 +613,7 @@ def test_heuristic_coverage_malformed_is_unknown_not_an_old_sdk(
 ) -> None:
     report = {**_HEURISTIC_AUDIT, "heuristicCoverage": malformed}
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, is_error = _call("sdk_design_audit", {})
     assert not is_error, text
@@ -628,7 +629,7 @@ def test_style_guide_mode_missing_counts_says_so(
         k: v for k, v in _AUDIT.items() if k not in ("passedCount", "failedCount")
     }
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, is_error = _call("sdk_design_audit", {})
     assert is_error
@@ -640,7 +641,7 @@ def test_style_guide_mode_missing_counts_says_so(
 
     report = {**_AUDIT, "passedCount": "1"}
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, is_error = _call("sdk_design_audit", {})
     assert is_error
@@ -653,7 +654,7 @@ def test_unknown_mode_with_counts_stays_unknown(
     """Counts under a ``mode`` this server does not know are no style-guide verdict."""
     report = {**_AUDIT, "mode": "lighthouse"}
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, is_error = _call("sdk_design_audit", {})
     assert is_error
@@ -661,7 +662,7 @@ def test_unknown_mode_with_counts_stays_unknown(
     assert "Passed:" not in text
 
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, _ = _call("sdk_design_review", _REVIEW_ARGS)
     assert "Style audit: UNKNOWN" in text
@@ -674,7 +675,7 @@ def test_audit_with_no_mode_and_counts_is_a_style_guide_audit(
     """An SDK predating ``mode`` still answers with counts: read as style-guide."""
     report = {k: v for k, v in _AUDIT.items() if k != "mode"}
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, is_error = _call("sdk_design_audit", {})
     assert not is_error, text
@@ -702,7 +703,7 @@ def test_design_review_renders_a_heuristic_audit(
         ],
     }
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, is_error = _call("sdk_design_review", _REVIEW_ARGS)
     assert not is_error, text
@@ -727,7 +728,7 @@ def test_design_review_heuristic_audit_without_coverage_says_not_reported(
 ) -> None:
     report = {k: v for k, v in _HEURISTIC_AUDIT.items() if k != "heuristicCoverage"}
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, _ = _call("sdk_design_review", _REVIEW_ARGS)
     assert "  Heuristic coverage: NOT REPORTED" in text
@@ -738,7 +739,7 @@ def test_design_review_audit_with_no_mode_and_no_counts_is_unknown(
 ) -> None:
     report = {"issues": [{"element": "a", "issue": "b", "severity": "info"}]}
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, _ = _call("sdk_design_review", _REVIEW_ARGS)
     assert (
@@ -768,14 +769,14 @@ def test_audit_and_review_explain_an_unknown_answer_the_same_way(
     monkeypatch: pytest.MonkeyPatch, report: dict[str, Any], shape: str
 ) -> None:
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     audit_text, is_error = _call("sdk_design_audit", {})
     assert is_error
     assert f"heuristic audit ({shape});" in audit_text
 
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     review_text, _ = _call("sdk_design_review", _REVIEW_ARGS)
     assert f"heuristic audit: {shape}" in review_text
@@ -790,7 +791,7 @@ def test_design_review_cuts_heuristic_issues_at_ten(
     ]
     report = {**_HEURISTIC_AUDIT, "issues": issues, "listableResults": 13}
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, _ = _call("sdk_design_review", _REVIEW_ARGS)
     assert "  Issues (13 listed):" in text
@@ -805,7 +806,7 @@ def test_heuristic_audit_issues_as_a_dict_is_unknown(
 ) -> None:
     report = {**_HEURISTIC_AUDIT, "issues": {"save-btn": "Low contrast"}}
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, is_error = _call(tool, {} if tool == "sdk_design_audit" else _REVIEW_ARGS)
     assert "Issues: UNKNOWN (the report carried no issues list)" in text
@@ -828,7 +829,7 @@ def test_heuristic_coverage_non_string_name_is_listed_not_a_crash(
         ],
     }
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, is_error = _call(tool, {} if tool == "sdk_design_audit" else _REVIEW_ARGS)
     assert not is_error, text
@@ -849,7 +850,7 @@ def test_heuristic_coverage_nameless_row_is_not_counted_as_measured(
         ],
     }
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, _ = _call("sdk_design_audit", {})
     assert "all 5 heuristics measured" not in text
@@ -865,7 +866,7 @@ def test_heuristic_coverage_non_object_rows_are_counted_not_dropped(
         "heuristicCoverage": [*_HEURISTIC_AUDIT["heuristicCoverage"], "contrast", 3],
     }
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, _ = _call(tool, {} if tool == "sdk_design_audit" else _REVIEW_ARGS)
     assert "2 malformed coverage row(s) ignored (not an object)" in text
@@ -891,12 +892,12 @@ def test_heuristic_coverage_non_object_rows_are_counted_not_dropped(
 def test_unknown_shape_reason_matches_the_payload(
     monkeypatch: pytest.MonkeyPatch, data: Any, shape: str
 ) -> None:
-    monkeypatch.setattr(server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: data}))
+    monkeypatch.setattr(runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: data}))
     audit_text, is_error = _call("sdk_design_audit", {})
     assert is_error
     assert f"heuristic audit ({shape});" in audit_text
 
-    monkeypatch.setattr(server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: data}))
+    monkeypatch.setattr(runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: data}))
     review_text, _ = _call("sdk_design_review", _REVIEW_ARGS)
     assert f"heuristic audit: {shape}" in review_text
 
@@ -909,7 +910,7 @@ def test_heuristic_issue_rows_that_are_not_objects_are_counted(
         "issues": [*_HEURISTIC_AUDIT["issues"], "Low contrast", 7],
     }
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, is_error = _call("sdk_design_audit", {})
     assert not is_error, text
@@ -925,7 +926,7 @@ def test_heuristic_issue_null_fields_render_as_unknown(
         "issues": [{"element": None, "issue": "Low contrast", "severity": None}],
     }
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, _ = _call("sdk_design_audit", {})
     assert "  [?] ?: Low contrast" in text
@@ -948,7 +949,7 @@ def test_heuristic_coverage_unrecognised_name_is_named_not_counted(
         ],
     }
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, _ = _call("sdk_design_audit", {})
     assert "all 5 heuristics measured" not in text
@@ -964,7 +965,7 @@ def test_heuristic_issues_with_no_object_row_is_unknown(
 ) -> None:
     report = {**_HEURISTIC_AUDIT, "issues": ["Low contrast", 7]}
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, is_error = _call("sdk_design_audit", {})
     assert is_error
@@ -985,7 +986,7 @@ def test_heuristic_issues_listed_count_excludes_malformed_rows(
         "listableResults": 3,
     }
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, is_error = _call("sdk_design_audit", {})
     assert not is_error, text
@@ -998,7 +999,7 @@ def test_inline_guide_answered_with_heuristics_is_an_error(
 ) -> None:
     """A guide the SDK did not apply: its heuristics are no answer to the audit."""
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: _HEURISTIC_AUDIT})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: _HEURISTIC_AUDIT})
     )
     text, is_error = _call(
         "sdk_design_audit", {"guide": {"name": "brand", "rules": []}}
@@ -1029,7 +1030,7 @@ def test_style_guide_results_non_object_rows_are_counted(
 ) -> None:
     report = {**_AUDIT, "results": [*_AUDIT["results"], "junk", 7]}
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, is_error = _call("sdk_design_audit", {})
     assert not is_error, text
@@ -1042,7 +1043,7 @@ def test_style_guide_results_with_no_object_row_is_unknown(
 ) -> None:
     report = {**_AUDIT, "results": ["junk"]}
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, is_error = _call("sdk_design_audit", {})
     assert is_error
@@ -1064,7 +1065,7 @@ def test_style_guide_empty_results_is_an_answer(
         "resultsTruncated": False,
     }
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, is_error = _call("sdk_design_audit", {})
     assert not is_error, text
@@ -1076,7 +1077,7 @@ def test_listable_count_that_disagrees_with_an_untruncated_list_is_shown(
 ) -> None:
     report = {**_HEURISTIC_AUDIT, "listableResults": 5, "resultsTruncated": False}
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, _ = _call("sdk_design_audit", {})
     assert (
@@ -1086,7 +1087,7 @@ def test_listable_count_that_disagrees_with_an_untruncated_list_is_shown(
 
     report = {**_AUDIT, "listableResults": 4, "resultsTruncated": False}
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, _ = _call("sdk_design_audit", {})
     assert (
@@ -1101,7 +1102,7 @@ def test_listable_count_is_shown_when_truncation_is_unknown(
     report = {k: v for k, v in _HEURISTIC_AUDIT.items() if k != "resultsTruncated"}
     report["listableResults"] = 9
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, _ = _call("sdk_design_audit", {})
     assert (
@@ -1114,7 +1115,7 @@ def test_matching_listable_count_adds_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: _HEURISTIC_AUDIT})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: _HEURISTIC_AUDIT})
     )
     text, _ = _call("sdk_design_audit", {})
     assert "Issues (2 listed):" in text
@@ -1143,7 +1144,7 @@ def test_include_passed_truncated_header_counts_rows_not_failures(
     """``listableResults`` counts passes too: never "N of 47" failing rows."""
     report = _with_passes(maxResults=3, listableResults=47, resultsTruncated=True)
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, is_error = _call("sdk_design_audit", {})
     assert not is_error, text
@@ -1159,7 +1160,7 @@ def test_include_passed_disagreeing_counts_are_stated_in_rows(
 ) -> None:
     report = _with_passes(listableResults=5, resultsTruncated=False)
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, _ = _call("sdk_design_audit", {})
     assert (
@@ -1174,7 +1175,7 @@ def test_include_passed_matching_counts_add_nothing(
 ) -> None:
     report = _with_passes(listableResults=3, resultsTruncated=False)
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, _ = _call("sdk_design_audit", {})
     assert "Failing rows (2 failing; 3 rows sent incl. passes):" in text
@@ -1202,7 +1203,7 @@ def test_a_malformed_row_is_not_a_count_disagreement(
         }
         expected = "Failing rows (1 listed):"
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, is_error = _call("sdk_design_audit", {})
     assert not is_error, text
@@ -1231,7 +1232,7 @@ def test_include_passed_header_agrees_with_the_tool_side_cut(
         resultsTruncated=False,
     )
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, _ = _call("sdk_design_audit", {})
     assert "Failing rows (25 failing; 25 rows sent incl. passes):" in text
@@ -1249,7 +1250,7 @@ def test_unknown_answer_counts_only_object_issue_rows(
         "checkedElements": 3,
     }
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, is_error = _call("sdk_design_audit", {})
     assert is_error
@@ -1257,7 +1258,7 @@ def test_unknown_answer_counts_only_object_issue_rows(
     assert "  2 malformed issue row(s) ignored (not an object)" in text
 
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, _ = _call("sdk_design_review", _REVIEW_ARGS)
     assert (
@@ -1268,7 +1269,7 @@ def test_unknown_answer_counts_only_object_issue_rows(
 
 def test_design_responsive_reads_snapshots(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {RESPONSIVE_ROUTE: _RESPONSIVE})
+        runtime, "client", _client(monkeypatch, {RESPONSIVE_ROUTE: _RESPONSIVE})
     )
     text, is_error = _call("sdk_design_responsive", {})
     assert not is_error, text
@@ -1288,7 +1289,7 @@ def test_design_responsive_unrecognised_shape_is_an_error(
 ) -> None:
     """A payload with no ``snapshots`` list is not one empty viewport."""
     monkeypatch.setattr(
-        server_mod,
+        runtime,
         "client",
         _client(monkeypatch, {RESPONSIVE_ROUTE: {"viewportWidth": 375}}),
     )
@@ -1302,7 +1303,7 @@ def test_design_review_responsive_block_reads_snapshots(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {RESPONSIVE_ROUTE: _RESPONSIVE})
+        runtime, "client", _client(monkeypatch, {RESPONSIVE_ROUTE: _RESPONSIVE})
     )
     text, _ = _call(
         "sdk_design_review",
@@ -1344,7 +1345,7 @@ def test_design_audit_forwards_request_bounds(monkeypatch: pytest.MonkeyPatch) -
     ``DesignAuditRequest`` name (``specs/design-request.ts``).
     """
     bodies: list[Any] = []
-    monkeypatch.setattr(server_mod, "client", _capturing_client(monkeypatch, bodies))
+    monkeypatch.setattr(runtime, "client", _capturing_client(monkeypatch, bodies))
     text, is_error = _call(
         "sdk_design_audit",
         {
@@ -1370,7 +1371,7 @@ def test_design_audit_forwards_request_bounds(monkeypatch: pytest.MonkeyPatch) -
 def test_design_audit_omits_unset_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
     """An omitted bound is not sent, so the SDK's own default applies."""
     bodies: list[Any] = []
-    monkeypatch.setattr(server_mod, "client", _capturing_client(monkeypatch, bodies))
+    monkeypatch.setattr(runtime, "client", _capturing_client(monkeypatch, bodies))
     _, is_error = _call("sdk_design_audit", {})
     assert not is_error
     assert bodies == [None]
@@ -1383,7 +1384,7 @@ def test_design_audit_sends_an_empty_guide(monkeypatch: pytest.MonkeyPatch) -> N
     tool believed the caller's guide was applied.
     """
     bodies: list[Any] = []
-    monkeypatch.setattr(server_mod, "client", _capturing_client(monkeypatch, bodies))
+    monkeypatch.setattr(runtime, "client", _capturing_client(monkeypatch, bodies))
     _call("sdk_design_audit", {"guide": {}})
     assert bodies == [{"guide": {}}]
 
@@ -1406,14 +1407,14 @@ def test_design_audit_show_rows_lists_more_rows(
         "resultsTruncated": False,
     }
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     default_text, _ = _call("sdk_design_audit", {})
     assert "el-19:" in default_text and "el-20:" not in default_text
     assert "and 5 more (this tool lists at most 20)" in default_text
 
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, is_error = _call("sdk_design_audit", {"show_rows": 25})
     assert not is_error, text
@@ -1449,14 +1450,14 @@ def test_design_audit_show_rows_applies_to_style_guide_rows(
     """The style-guide renderer honours ``show_rows`` too."""
     report = _style_report_with_failures(25)
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     default_text, _ = _call("sdk_design_audit", {})
     assert "row-19" in default_text and "row-20" not in default_text
     assert "and 5 more rows not shown here" in default_text
 
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, is_error = _call("sdk_design_audit", {"show_rows": 25.0})
     assert not is_error, text
@@ -1471,7 +1472,7 @@ def test_design_audit_bad_show_rows_is_said(
     """A ``show_rows`` this tool cannot honour is named, never silently 20."""
     report = _style_report_with_failures(25)
     monkeypatch.setattr(
-        server_mod, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, _ = _call("sdk_design_audit", {"show_rows": bad})
     assert f"show_rows={bad!r} is not an integer >= 1" in text

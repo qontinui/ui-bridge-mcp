@@ -6,7 +6,7 @@ pin both fields together and an element with no ``state``.
 
 from typing import Any
 
-from ui_bridge_mcp.server import format_element_compact, format_element_summary
+from ui_bridge_mcp.agent_view import format_element_compact, format_element_summary
 
 
 def _el(**state: Any) -> dict[str, Any]:

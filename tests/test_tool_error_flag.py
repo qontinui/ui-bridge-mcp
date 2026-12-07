@@ -27,6 +27,8 @@ import pytest
 from mcp import types
 from mcp.shared.memory import create_connected_server_and_client_session
 
+import ui_bridge_mcp.agent_view as agent_view
+import ui_bridge_mcp.runtime as runtime
 import ui_bridge_mcp.server as server_mod
 import ui_bridge_mcp.tools as tools_pkg
 from ui_bridge_mcp import results
@@ -97,8 +99,8 @@ def _call_over_session(name: str, arguments: dict[str, Any]) -> types.CallToolRe
             ) as session:
                 return await session.call_tool(name, arguments)
         finally:
-            if server_mod.client is not None:
-                await server_mod.client.close()
+            if runtime.client is not None:
+                await runtime.client.close()
 
     return asyncio.run(go())
 
@@ -142,7 +144,7 @@ def test_caught_exception_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_unmet_precondition_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
     """The first sdk_diff has nothing to diff against: no diff was produced."""
-    monkeypatch.setattr(server_mod, "sdk_diff_tracker", server_mod.DiffTracker())
+    monkeypatch.setattr(runtime, "sdk_diff_tracker", agent_view.DiffTracker())
     answering(monkeypatch, {"/ui-bridge/sdk/snapshot": ok({"elements": [{"id": "s"}]})})
     result = call("sdk_diff", {})
     assert result.isError is True
@@ -211,11 +213,17 @@ def test_error_helpers_flag_the_result() -> None:
 
 
 def _family_modules() -> list[Any]:
-    """Every tool-family module under ``ui_bridge_mcp.tools``."""
-    return [
+    """Every tool-family module under ``ui_bridge_mcp.tools``, and the
+    responsibility modules that hold reply code moved out of server.py."""
+    families = [
         importlib.import_module(f"{tools_pkg.__name__}.{info.name}")
         for info in pkgutil.iter_modules(tools_pkg.__path__)
     ]
+    shared = [
+        importlib.import_module(f"ui_bridge_mcp.{name}")
+        for name in ("capture", "diff_render", "agent_view")
+    ]
+    return [*families, *shared]
 
 
 def _parsed() -> tuple[ast.Module, list[ast.FunctionDef | ast.AsyncFunctionDef]]:
@@ -473,7 +481,7 @@ def _fresh(
     attribute: str, factory: Callable[[], Any]
 ) -> Callable[[pytest.MonkeyPatch], None]:
     def setup(monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(server_mod, attribute, factory())
+        monkeypatch.setattr(runtime, attribute, factory())
 
     return setup
 
@@ -578,7 +586,7 @@ FAILURE_PATHS: list[FailurePath] = [
                 )
             },
             "No element tree:",
-            setup=_fresh("control_diff_tracker", server_mod.DiffTracker),
+            setup=_fresh("control_diff_tracker", agent_view.DiffTracker),
         )
         for tool in ("ui_snapshot", "ui_diff")
     ],
@@ -879,7 +887,7 @@ FAILURE_PATHS: list[FailurePath] = [
         {},
         {"/ui-bridge/control/snapshot": ok({"elements": [{"id": "s"}]})},
         "No previous snapshot to diff against.",
-        setup=_fresh("control_diff_tracker", server_mod.DiffTracker),
+        setup=_fresh("control_diff_tracker", agent_view.DiffTracker),
     ),
     FailurePath(
         "sdk_diff: No previous snapshot to diff against. Call sdk_snapshot first.",
@@ -887,7 +895,7 @@ FAILURE_PATHS: list[FailurePath] = [
         {},
         {"/ui-bridge/sdk/snapshot": ok({"elements": [{"id": "s"}]})},
         "No previous snapshot to diff against.",
-        setup=_fresh("sdk_diff_tracker", server_mod.DiffTracker),
+        setup=_fresh("sdk_diff_tracker", agent_view.DiffTracker),
     ),
     *[
         FailurePath(

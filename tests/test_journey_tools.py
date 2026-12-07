@@ -13,6 +13,7 @@ from typing import Any
 import httpx
 import pytest
 
+import ui_bridge_mcp.runtime as runtime
 import ui_bridge_mcp.server as server_mod
 import ui_bridge_mcp.tools.journey as journey_family
 from ui_bridge_mcp.journey import _graph_node_text
@@ -284,8 +285,8 @@ def test_only_set_parameters_are_sent(monkeypatch: pytest.MonkeyPatch) -> None:
         return httpx.Response(200, json=F.dead_ends_absent())
 
     answering(monkeypatch, {f"{ROOT}/dead-ends": None})
-    assert server_mod.client is not None
-    server_mod.client._client = httpx.AsyncClient(
+    assert runtime.client is not None
+    runtime.client._client = httpx.AsyncClient(
         transport=httpx.MockTransport(capture)
     )
     call("journey_dead_ends", {"app_id": F.APP, "app_version": "1.4.0"})
@@ -988,8 +989,8 @@ def test_graph_sends_only_the_filter_and_flags_a_dropped_one(
         seen.append(request)
         return httpx.Response(200, json=F.graph_measured())
 
-    assert server_mod.client is not None
-    server_mod.client._client = httpx.AsyncClient(
+    assert runtime.client is not None
+    runtime.client._client = httpx.AsyncClient(
         transport=httpx.MockTransport(capture)
     )
     result = call(

@@ -23,7 +23,9 @@ import pytest
 from mcp import types
 from PIL import Image
 
+import ui_bridge_mcp.capture as capture
 import ui_bridge_mcp.client as client_mod
+import ui_bridge_mcp.runtime as runtime
 import ui_bridge_mcp.server as server_mod
 from ui_bridge_mcp.client import UIBridgeClient
 
@@ -161,7 +163,7 @@ def _call(
     monkeypatch.delenv("QONTINUI_RUNNER_PORT", raising=False)
     monkeypatch.delenv("QONTINUI_RUNNER_HOST", raising=False)
     c = _client(runner)
-    monkeypatch.setattr(server_mod, "client", c)
+    monkeypatch.setattr(runtime, "client", c)
 
     async def go() -> Any:
         try:
@@ -423,7 +425,7 @@ def test_runner_window_capture_failure_makes_no_extra_read() -> None:
 
     async def go() -> Any:
         try:
-            return await server_mod._capture_frame(c, None)
+            return await capture._capture_frame(c, None)
         finally:
             await c.close()
 
@@ -439,8 +441,8 @@ def test_diagnosis_reads_use_the_short_timeout(
         {CAPTURE: OLD_BUILD_404, REGISTERED: _REGISTRY, HEALTH: _health(None)}
     )
     _call(monkeypatch, runner, WS_APP)
-    assert runner.read_timeouts[REGISTERED] == server_mod._DIAGNOSIS_READ_TIMEOUT
-    assert runner.read_timeouts[HEALTH] == server_mod._DIAGNOSIS_READ_TIMEOUT
+    assert runner.read_timeouts[REGISTERED] == capture._DIAGNOSIS_READ_TIMEOUT
+    assert runner.read_timeouts[HEALTH] == capture._DIAGNOSIS_READ_TIMEOUT
     assert runner.read_timeouts[CAPTURE] == client_mod.DEFAULT_TIMEOUT
 
 

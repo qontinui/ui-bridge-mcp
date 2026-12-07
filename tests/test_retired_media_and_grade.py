@@ -33,6 +33,7 @@ import httpx
 import pytest
 from mcp import types
 
+import ui_bridge_mcp.runtime as runtime
 import ui_bridge_mcp.server as server_mod
 from ui_bridge_mcp.client import UIBridgeClient
 
@@ -160,8 +161,8 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> str:
         try:
             result: Any = await server_mod.call_tool(name, arguments)
         finally:
-            if server_mod.client is not None:
-                await server_mod.client.close()
+            if runtime.client is not None:
+                await runtime.client.close()
         # A failure flagged with isError arrives as a CallToolResult rather than
         # a content list (the ui-bridge-mcp isError fix); read either shape.
         items = result.content if isinstance(result, types.CallToolResult) else result
@@ -201,7 +202,7 @@ def test_design_evaluate_description_promises_no_grade() -> None:
 
 @pytest.mark.parametrize("name", RETIRED_TOOLS)
 def test_retired_tool_is_unknown(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(server_mod, "client", _client(monkeypatch))
+    monkeypatch.setattr(runtime, "client", _client(monkeypatch))
     assert _call_tool(name, {}) == f"Unknown tool: {name}"
 
 
@@ -225,7 +226,7 @@ def _assert_per_metric_values(text: str) -> None:
 def test_design_evaluate_renders_per_metric_values_and_no_aggregate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(server_mod, "client", _client(monkeypatch))
+    monkeypatch.setattr(runtime, "client", _client(monkeypatch))
     text = _call_tool("sdk_design_evaluate", {})
     _assert_per_metric_values(text)
     assert "Overall Score" not in text
@@ -238,7 +239,7 @@ def test_design_evaluate_renders_per_metric_values_and_no_aggregate(
 def test_design_review_quality_section_renders_per_metric_values_and_no_aggregate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(server_mod, "client", _client(monkeypatch))
+    monkeypatch.setattr(runtime, "client", _client(monkeypatch))
     text = _call_tool(
         "sdk_design_review",
         {"include_state_variations": False, "include_quality_evaluation": True},

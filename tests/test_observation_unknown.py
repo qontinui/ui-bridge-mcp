@@ -25,6 +25,8 @@ import httpx
 import pytest
 from mcp import types
 
+import ui_bridge_mcp.agent_view as agent_view
+import ui_bridge_mcp.runtime as runtime
 import ui_bridge_mcp.server as server_mod
 from ui_bridge_mcp.client import (
     CODE_APP_UNREACHABLE,
@@ -541,8 +543,8 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> str:
         try:
             result = await server_mod.call_tool(name, arguments)
         finally:
-            if server_mod.client is not None:
-                await server_mod.client.close()
+            if runtime.client is not None:
+                await runtime.client.close()
         # A failure comes back as a CallToolResult carrying isError; read its
         # content. tests/test_tool_error_flag.py pins the flag itself.
         items = result.content if isinstance(result, types.CallToolResult) else result
@@ -552,7 +554,7 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> str:
 
 
 def test_tool_result_carries_app_unreachable(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(server_mod, "client", _client(monkeypatch, _closed_port()))
+    monkeypatch.setattr(runtime, "client", _client(monkeypatch, _closed_port()))
     text = _call_tool("ui_health", {})
     assert "code=app_unreachable" in text
 
@@ -563,7 +565,7 @@ def test_tool_result_carries_body_code(monkeypatch: pytest.MonkeyPatch) -> None:
             500, json={"success": False, "error": "x", "code": "UB-NET-ERROR"}
         )
 
-    monkeypatch.setattr(server_mod, "client", _mocked(monkeypatch, handler))
+    monkeypatch.setattr(runtime, "client", _mocked(monkeypatch, handler))
     text = _call_tool("sdk_visual_description", {})
     assert "code=UB-NET-ERROR" in text
     assert "status=500" in text
@@ -578,7 +580,7 @@ def test_visual_description_tool_renders_absent_fields_unknown(
         snap = {"viewport": {"viewportWidth": 800, "viewportHeight": 600}}
         return httpx.Response(200, content=json.dumps({"success": True, "data": snap}))
 
-    monkeypatch.setattr(server_mod, "client", _mocked(monkeypatch, handler))
+    monkeypatch.setattr(runtime, "client", _mocked(monkeypatch, handler))
     text = _call_tool("sdk_visual_description", {})
     assert _unknown("Health") in text
     assert _unknown("Elements") in text
@@ -593,7 +595,7 @@ def test_tool_error_result_carries_code(monkeypatch: pytest.MonkeyPatch) -> None
             500, json={"success": False, "error": "x", "code": "UB-NET-ERROR"}
         )
 
-    monkeypatch.setattr(server_mod, "client", _mocked(monkeypatch, handler))
+    monkeypatch.setattr(runtime, "client", _mocked(monkeypatch, handler))
     text = _call_tool("ui_snapshot", {})
     assert text.startswith("Error: [code=UB-NET-ERROR status=500]")
 
@@ -772,7 +774,7 @@ def test_a_tool_failure_carries_the_refusal_lines(
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(422, json=body)
 
-    monkeypatch.setattr(server_mod, "client", _mocked(monkeypatch, handler))
+    monkeypatch.setattr(runtime, "client", _mocked(monkeypatch, handler))
     lines = _call_tool("ui_snapshot", {}).splitlines()
     assert "refusal: element_not_found (btn-sav)" in lines
     assert "next: resnapshot" in lines
@@ -954,7 +956,7 @@ def _snapshot_handler(request: httpx.Request) -> httpx.Response:
 def test_snapshot_tools_survive_state_null(
     monkeypatch: pytest.MonkeyPatch, tool: str, arguments: dict[str, Any]
 ) -> None:
-    monkeypatch.setattr(server_mod, "client", _mocked(monkeypatch, _snapshot_handler))
+    monkeypatch.setattr(runtime, "client", _mocked(monkeypatch, _snapshot_handler))
     text = _call_tool(tool, arguments)
     assert "NoneType" not in text
     assert not text.startswith("Error:")
@@ -1039,8 +1041,8 @@ def test_annotation_skips_explicitly_hidden() -> None:
 @pytest.mark.parametrize("visible", [_NOT_GIVEN, None])
 def test_element_formatters_say_visibility_unknown(visible: Any) -> None:
     el = _bare(visible, enabled=True)  # isolate visibility
-    summary = server_mod.format_element_summary(el)
-    compact = server_mod.format_element_compact(el, "@e1")
+    summary = agent_view.format_element_summary(el)
+    compact = agent_view.format_element_compact(el, "@e1")
     assert "[visibility unknown]" in summary
     assert "hidden" not in summary
     assert "visibility-unknown" in compact
@@ -1050,8 +1052,8 @@ def test_element_formatters_say_visibility_unknown(visible: Any) -> None:
 @pytest.mark.parametrize(("visible", "flagged"), [(True, False), (False, True)])
 def test_element_formatters_stated_visibility(visible: bool, flagged: bool) -> None:
     el = _bare(visible, enabled=True)  # isolate visibility
-    summary = server_mod.format_element_summary(el)
-    compact = server_mod.format_element_compact(el, "@e1")
+    summary = agent_view.format_element_summary(el)
+    compact = agent_view.format_element_compact(el, "@e1")
     assert ("hidden" in summary) is flagged
     assert ("hidden" in compact) is flagged
     assert "unknown" not in summary
