@@ -1115,7 +1115,7 @@ FAILURE_PATHS: list[FailurePath] = [
         "journey_steps_to: `to` required",
     ),
     FailurePath(
-        "diagnose_stuck_screen: Diagnosis not run: {}, and the runner no longer "
+        "_diagnose_stuck_screen: Diagnosis not run: {}, and the runner no longer "
         "serves a stuck-screen diagnosis of its own UI (the route was deleted). "
         "Connect the SDK app, or capture twice with POST /ui-bridge/vision/capture "
         "and compare the two with POST /ui-bridge/vision/diff.",

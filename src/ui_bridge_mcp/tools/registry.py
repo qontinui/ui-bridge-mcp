@@ -15,7 +15,7 @@ from collections.abc import Iterable
 
 from mcp import types
 
-from . import change_tracking, journey, page_eval, undo
+from . import change_tracking, journey, network, page_eval, undo, waiting
 from .family import Family, Handler
 
 
@@ -51,6 +51,8 @@ def compose(
 # Composed in the order their tools are served. Families move out of server.py
 # from the END of its tool list backward, so this list is the served list's tail.
 FAMILIES: tuple[Family, ...] = (
+    waiting.FAMILY,
+    network.FAMILY,
     change_tracking.FAMILY,
     undo.FAMILY,
     page_eval.FAMILY,
