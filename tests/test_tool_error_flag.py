@@ -860,7 +860,7 @@ FAILURE_PATHS: list[FailurePath] = [
         "Runner not accessible:",
     ),
     FailurePath(
-        "sdk_page_refresh: Page was not refreshed: {}",
+        "_sdk_page_refresh: Page was not refreshed: {}",
         "sdk_page_refresh",
         {},
         {"/ui-bridge/sdk/page/refresh": ok({"reloaded": False, "message": "no-op"})},
@@ -882,7 +882,7 @@ FAILURE_PATHS: list[FailurePath] = [
         "Element list UNKNOWN: none proven present. 1 element(s) were not objects.",
     ),
     FailurePath(
-        "sdk_ai_search: Search result UNKNOWN for '{}': the response carried no "
+        "_sdk_ai_search: Search result UNKNOWN for '{}': the response carried no "
         "`results` list (got {}). This is not 'no elements found'.",
         "sdk_ai_search",
         {"text": "Save"},
@@ -890,7 +890,7 @@ FAILURE_PATHS: list[FailurePath] = [
         "Search result UNKNOWN for 'Save':",
     ),
     FailurePath(
-        "sdk_ai_search: Search result UNKNOWN for '{}': {} result(s) carried no "
+        "_sdk_ai_search: Search result UNKNOWN for '{}': {} result(s) carried no "
         "readable element. This is not 'no elements found'.",
         "sdk_ai_search",
         {"text": "Save"},
@@ -898,7 +898,7 @@ FAILURE_PATHS: list[FailurePath] = [
         "Search result UNKNOWN for 'Save': 1 result(s) carried no readable",
     ),
     FailurePath(
-        "sdk_ai_search: Search result UNKNOWN for '{}'{}: none proven to match. {}",
+        "_sdk_ai_search: Search result UNKNOWN for '{}'{}: none proven to match. {}",
         "sdk_ai_search",
         {"text": "Save", "content_role": "heading"},
         {
@@ -1002,7 +1002,7 @@ FAILURE_PATHS: list[FailurePath] = [
         "Annotated screenshot: the frame's image format is UNKNOWN",
     ),
     FailurePath(
-        "sdk_screenshot: _unknown_format_text(frame, f\"Screenshot of '{target}'\")",
+        "_sdk_screenshot: _unknown_format_text(frame, f\"Screenshot of '{target}'\")",
         "sdk_screenshot",
         {"target": "web"},
         {
@@ -1119,7 +1119,7 @@ FAILURE_PATHS: list[FailurePath] = [
         "SDK connection UNKNOWN:",
     ),
     FailurePath(
-        "sdk_find: Find result UNKNOWN for '{}': the response did not say "
+        "_sdk_find: Find result UNKNOWN for '{}': the response did not say "
         "whether, or how unambiguously, it matched (got found={}, ambiguous={}). "
         "This is not 'not found'.",
         "sdk_find",
