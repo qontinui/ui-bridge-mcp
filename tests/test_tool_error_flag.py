@@ -556,6 +556,21 @@ FAILURE_PATHS: list[FailurePath] = [
         {"/ui-bridge/sdk/control/batch": ok({"success": True})},
         "Batch outcome UNKNOWN: the response carried no 'results' list",
     ),
+    # An id that is a path step ('..') passes the schema and is refused by the tool.
+    FailurePath(
+        "sdk_component_action: problem",
+        "sdk_component_action",
+        {"component_id": "..", "action_id": "time.freeze"},
+        {},
+        "component_id is '..'",
+    ),
+    FailurePath(
+        "sdk_element_action: problem",
+        "sdk_element_action",
+        {"element_id": "..", "action": "click"},
+        {},
+        "element_id is '..'",
+    ),
     *[
         FailurePath(
             UNDO_SITE + "{} was not available: nothing was {}.",
