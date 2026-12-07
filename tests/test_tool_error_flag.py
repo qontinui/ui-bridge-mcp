@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import importlib
 import inspect
+import pkgutil
 import socket
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -26,6 +28,8 @@ from mcp import types
 from mcp.shared.memory import create_connected_server_and_client_session
 
 import ui_bridge_mcp.server as server_mod
+import ui_bridge_mcp.tools as tools_pkg
+from ui_bridge_mcp import results
 from ui_bridge_mcp.client import UIBridgeResponse
 from ui_bridge_mcp.screenshot import BaselineStore, DeltaEncoder
 
@@ -199,23 +203,53 @@ def test_passed_assertion_is_an_answer(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_error_helpers_flag_the_result() -> None:
     failed = UIBridgeResponse(success=False, error="boom", code="producer_failed")
-    result = server_mod._error_result(failed)
+    result = results.error_result(failed)
     assert isinstance(result, types.CallToolResult)
     assert result.isError is True
     assert text(result) == "Error: [code=producer_failed] boom"
-    assert server_mod._tool_error("nope").isError is True
+    assert results.tool_error("nope").isError is True
+
+
+def _family_modules() -> list[Any]:
+    """Every tool-family module under ``ui_bridge_mcp.tools``."""
+    return [
+        importlib.import_module(f"{tools_pkg.__name__}.{info.name}")
+        for info in pkgutil.iter_modules(tools_pkg.__path__)
+    ]
+
+
+def _family_ast() -> ast.Module:
+    """The tool-family modules' source, as one module."""
+    body: list[ast.stmt] = []
+    for module in _family_modules():
+        body.extend(ast.parse(inspect.getsource(module)).body)
+    return ast.Module(body=body, type_ignores=[])
 
 
 def _module_ast() -> ast.Module:
-    return ast.parse(inspect.getsource(server_mod))
+    """Every module that answers a tool call: server.py and each tool family.
+
+    The ratchets below read this, so a failure path does not leave their reach
+    by moving out of server.py into a family module.
+    """
+    server = ast.parse(inspect.getsource(server_mod))
+    return ast.Module(body=[*server.body, *_family_ast().body], type_ignores=[])
 
 
-def _call_tool_ast() -> ast.AsyncFunctionDef:
-    return next(
+def _dispatch_functions() -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
+    """``call_tool`` and every function in a tool-family module."""
+    server = ast.parse(inspect.getsource(server_mod))
+    call_tool = [
         node
-        for node in ast.walk(_module_ast())
+        for node in ast.walk(server)
         if isinstance(node, ast.AsyncFunctionDef) and node.name == "call_tool"
-    )
+    ]
+    family = [
+        node
+        for node in ast.walk(_family_ast())
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+    ]
+    return [*call_tool, *family]
 
 
 def _is_failed_response_test(test: ast.expr) -> bool:
@@ -232,29 +266,50 @@ def _is_flagging_call(node: ast.expr | None) -> bool:
     return (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
-        and node.func.id in ("_error_result", "_tool_error")
+        and node.func.id in _FLAGGING
     )
 
 
-def test_every_failed_response_branch_returns_a_flagged_error() -> None:
-    """``if not <resp>.success:`` must return ``_error_result`` or ``_tool_error``.
+# The flagging helpers, by the names a module calls them: ``results`` exports
+# them unprefixed; server.py imports them under ``_``-prefixed aliases until its
+# last family moves out.
+_FLAGGING = ("error_result", "tool_error", "_error_result", "_tool_error")
 
-    A branch that returned a plain content list would reach the client as
-    ``isError: false``: the defect this file exists to keep fixed.
+
+def test_every_failed_response_branch_returns_a_flagged_error() -> None:
+    """``if not <resp>.success:`` must return ``error_result`` or ``tool_error``.
+
+    Read over ``call_tool`` and every tool-family handler. A branch that
+    returned a plain content list would reach the client as ``isError: false``:
+    the defect this file exists to keep fixed.
     """
-    fn = _call_tool_ast()
     branches = 0
-    unflagged: list[int] = []
-    for node in ast.walk(fn):
-        if not (isinstance(node, ast.If) and _is_failed_response_test(node.test)):
-            continue
-        branches += 1
-        returns = [n for n in node.body if isinstance(n, ast.Return)]
-        if not (returns and all(_is_flagging_call(r.value) for r in returns)):
-            unflagged.append(node.lineno)
+    unflagged: list[str] = []
+    for fn in _dispatch_functions():
+        for node in ast.walk(fn):
+            if not (isinstance(node, ast.If) and _is_failed_response_test(node.test)):
+                continue
+            branches += 1
+            returns = [n for n in node.body if isinstance(n, ast.Return)]
+            if not (returns and all(_is_flagging_call(r.value) for r in returns)):
+                unflagged.append(f"{fn.name}:{node.lineno}")
     # The scan found the branches, not nothing: a vacuous pass is not a pass.
     assert branches > 100
     assert unflagged == []
+
+
+def test_a_refused_journey_route_is_flagged(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A family handler's failed-response branch, driven through a client session.
+
+    The ratchet above reaches this branch by reading the source; this reaches
+    it the way a client does.
+    """
+    answering(monkeypatch, {})
+    result = call("journey_dead_ends", {"app_id": "web"})
+    assert text(result).startswith(
+        "journey_dead_ends (web): [code=producer_failed status=404]"
+    ), text(result)
+    assert result.isError is True
 
 
 def _leading_text(value: ast.expr) -> str | None:
@@ -289,7 +344,7 @@ def test_no_error_text_is_returned_unflagged() -> None:
         elif (
             isinstance(node.value, ast.Call)
             and isinstance(node.value.func, ast.Name)
-            and node.value.func.id == "_text"
+            and node.value.func.id in ("_text", "text")
             and node.value.args
         ):
             texts = [node.value.args[0]]
@@ -324,6 +379,7 @@ def _site_template(arg: ast.expr) -> str:
 def _unreached_failure_sites() -> list[str]:
     """``"<tool or helper>: <message template>"`` for every site no ratchet reaches."""
     tree = _module_ast()
+    dispatch = {fn.name for fn in _dispatch_functions()}
     parents = {
         child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)
     }
@@ -381,19 +437,17 @@ def _unreached_failure_sites() -> list[str]:
             continue
         assert isinstance(node.func, ast.Name)
         function = enclosing_function(node)
-        if function is None or function.name == "_error_result":
+        if function is None or function.name in ("_error_result", "error_result"):
             continue
+        helper = node.func.id.lstrip("_")
         message = _site_template(node.args[0]) if node.args else ""
-        if node.func.id == "_tool_error" and message.startswith("Error"):
+        if helper == "tool_error" and message.startswith("Error"):
             continue  # test_no_error_text_is_returned_unflagged reaches it
-        if function.name == "call_tool":
-            if in_failed_response_branch(node):
-                continue  # test_every_failed_response_branch_... reaches it
-            scope = tool_branch(node)
-        else:
-            scope = function.name
-        if node.func.id == "_error_result":
-            message = f"_error_result({', '.join(ast.unparse(a) for a in node.args)})"
+        if function.name in dispatch and in_failed_response_branch(node):
+            continue  # test_every_failed_response_branch_... reaches it
+        scope = tool_branch(node) if function.name == "call_tool" else function.name
+        if helper == "error_result":
+            message = f"error_result({', '.join(ast.unparse(a) for a in node.args)})"
         sites.append(f"{scope}: {message}")
     return sites
 
@@ -1032,13 +1086,6 @@ FAILURE_PATHS: list[FailurePath] = [
             )
         },
         "Snapshot diff verdict UNKNOWN:",
-    ),
-    FailurePath(
-        "_journey_tool: _error_result(response)",
-        "journey_dead_ends",
-        {"app_id": "web"},
-        {},
-        "journey_dead_ends (web): [code=producer_failed status=404]",
     ),
     FailurePath(
         "_journey_tool: {}: `app_id` is required",

@@ -14,6 +14,7 @@ import httpx
 import pytest
 
 import ui_bridge_mcp.server as server_mod
+import ui_bridge_mcp.tools.journey as journey_family
 from ui_bridge_mcp.journey import _graph_node_text
 from ui_bridge_mcp.timeline import format_timeline
 
@@ -1142,8 +1143,8 @@ def test_the_answer_does_not_call_a_frontier_node_observed_under_the_filter(
 def test_every_journey_tool_has_a_route_and_every_route_a_tool() -> None:
     """The runner's ``journey/routes.rs`` ``router()``, as of its landed routes."""
     tools = {t.name for t in server_mod.TOOLS if t.name.startswith("journey_")}
-    assert tools == set(server_mod._JOURNEY_ROUTES)
-    assert {route for route, _, _ in server_mod._JOURNEY_ROUTES.values()} == {
+    assert tools == set(journey_family._JOURNEY_ROUTES)
+    assert {route for route, _, _ in journey_family._JOURNEY_ROUTES.values()} == {
         "health",
         "graph",
         "reachable",
