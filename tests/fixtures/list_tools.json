@@ -1,0 +1,3445 @@
+[
+ {
+  "name": "ui_health",
+  "description": "Check if the qontinui-runner is running and accessible.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  }
+ },
+ {
+  "name": "ui_snapshot",
+  "description": "Get a complete snapshot of the runner's UI (Control mode).\n\nReturns all registered elements with their current state including:\n- Element ID, type, and label\n- Bounding box (x, y, width, height)\n- Visibility and enabled state\n- Available actions (click, type, focus, etc.)\n\nUse agent_mode=true for compact output with short refs (@e1, @e2).\nUse interactive_only=true to exclude content elements.\nUse max_elements to limit output size.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "agent_mode": {
+     "type": "boolean",
+     "description": "Compact output with short refs (@e1, @e2). Use refs in subsequent actions. Full details via ui_get_element.",
+     "default": false
+    },
+    "interactive_only": {
+     "type": "boolean",
+     "description": "Only return interactive elements (buttons, inputs, links). Excludes static content.",
+     "default": false
+    },
+    "max_elements": {
+     "type": "integer",
+     "description": "Max elements to return. Remaining summarized as count."
+    },
+    "max_content_length": {
+     "type": "integer",
+     "description": "Max chars per text field (label, value). Longer values truncated."
+    }
+   },
+   "required": []
+  }
+ },
+ {
+  "name": "ui_discover",
+  "description": "Trigger element discovery in the runner's UI.\n\nCall this if elements aren't showing up in ui_snapshot - it forces\na fresh registration of all interactive elements.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "interactive_only": {
+     "type": "boolean",
+     "description": "Only discover interactive elements (buttons, inputs, etc.)",
+     "default": false
+    }
+   },
+   "required": []
+  }
+ },
+ {
+  "name": "ui_get_element",
+  "description": "Get detailed information about a specific UI element.\n\nReturns the element's full state including bounds, visibility,\nenabled state, text content, and available actions.\nAccepts refs like @e1 from agent_mode snapshots.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The element's registered ID or agent ref (e.g., '@e1', 'sidebar-nav-item-settings')"
+    },
+    "max_content_length": {
+     "type": "integer",
+     "description": "Max chars per text field. Longer values truncated."
+    }
+   },
+   "required": [
+    "element_id"
+   ]
+  }
+ },
+ {
+  "name": "ui_click",
+  "description": "Click an element in the runner's UI.\n\nUse ui_snapshot first to find the element_id you want to click.\nAccepts refs like @e1 from agent_mode snapshots.\nPass position to aim at a point inside the element, such as on a canvas.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The element's registered ID or agent ref (@e1)"
+    },
+    "position": {
+     "type": "object",
+     "properties": {
+      "x": {
+       "type": "number"
+      },
+      "y": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "x",
+      "y"
+     ],
+     "additionalProperties": false,
+     "description": "The point on the element to click, in CSS px from the element's border-box top-left corner: x to the right, y down. Element-relative, not viewport or screenshot coordinates. Omit it to aim at the element's centre. Sent unchanged as params.position. Honoured from the ui-bridge SDK release with positioned primary clicks (planned as 0.78.0); an older SDK accepts it without refusing and may not act on it, so the reply names what was sent, not where it landed."
+    },
+    "click_count": {
+     "type": "integer",
+     "minimum": 1,
+     "description": "How many clicks to send at the point, each a press, a release and a click, with the clicks' detail counting 1..n; a dblclick follows the second click, as a browser sends it. Default 1. Sent as params.clickCount. click with click_count 2 sends the same events as the double-click action. Honoured from the ui-bridge SDK release with positioned primary clicks (planned as 0.78.0); an older SDK accepts it without refusing and may not act on it, so the reply names what was sent, not where it landed."
+    },
+    "hold_duration": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "Milliseconds each press is held before its release. Default 0 (no hold). Sent as params.holdDuration. Honoured from the ui-bridge SDK release with positioned primary clicks (planned as 0.78.0); an older SDK accepts it without refusing and may not act on it, so the reply names what was sent, not where it landed."
+    }
+   },
+   "required": [
+    "element_id"
+   ]
+  }
+ },
+ {
+  "name": "ui_type",
+  "description": "Type text into an input element in the runner's UI.\n\nUse ui_snapshot first to find the element_id of the input field.\nAccepts refs like @e1 from agent_mode snapshots.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The element's registered ID or agent ref (@e1)"
+    },
+    "text": {
+     "type": "string",
+     "description": "The text to type"
+    }
+   },
+   "required": [
+    "element_id",
+    "text"
+   ]
+  }
+ },
+ {
+  "name": "ui_focus",
+  "description": "Focus an element in the runner's UI.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The element's registered ID to focus"
+    }
+   },
+   "required": [
+    "element_id"
+   ]
+  }
+ },
+ {
+  "name": "ui_blur",
+  "description": "Remove focus from an element in the runner's UI.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The element's registered ID"
+    }
+   },
+   "required": [
+    "element_id"
+   ]
+  }
+ },
+ {
+  "name": "ui_hover",
+  "description": "Hover over an element in the runner's UI. Pass position to aim at a point inside the element, such as on a canvas.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The element's registered ID to hover over"
+    },
+    "position": {
+     "type": "object",
+     "properties": {
+      "x": {
+       "type": "number"
+      },
+      "y": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "x",
+      "y"
+     ],
+     "additionalProperties": false,
+     "description": "The point on the element to hover over, in CSS px from the element's border-box top-left corner: x to the right, y down. Element-relative, not viewport or screenshot coordinates. Omit it to aim at the element's centre. Sent unchanged as params.position. Honoured from the ui-bridge SDK release with positioned primary clicks (planned as 0.78.0); an older SDK accepts it without refusing and may not act on it, so the reply names what was sent, not where it landed."
+    }
+   },
+   "required": [
+    "element_id"
+   ]
+  }
+ },
+ {
+  "name": "ui_double_click",
+  "description": "Double-click an element in the runner's UI. Pass position to aim at a point inside the element, such as on a canvas.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The element's registered ID to double-click"
+    },
+    "position": {
+     "type": "object",
+     "properties": {
+      "x": {
+       "type": "number"
+      },
+      "y": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "x",
+      "y"
+     ],
+     "additionalProperties": false,
+     "description": "The point on the element to double-click, in CSS px from the element's border-box top-left corner: x to the right, y down. Element-relative, not viewport or screenshot coordinates. Omit it to aim at the element's centre. Sent unchanged as params.position. Honoured from the ui-bridge SDK release with positioned primary clicks (planned as 0.78.0); an older SDK accepts it without refusing and may not act on it, so the reply names what was sent, not where it landed."
+    },
+    "hold_duration": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "Milliseconds each press is held before its release. Default 0 (no hold). Sent as params.holdDuration. Honoured from the ui-bridge SDK release with positioned primary clicks (planned as 0.78.0); an older SDK accepts it without refusing and may not act on it, so the reply names what was sent, not where it landed."
+    }
+   },
+   "required": [
+    "element_id"
+   ]
+  }
+ },
+ {
+  "name": "ui_right_click",
+  "description": "Right-click an element in the runner's UI. Pass position to aim at a point inside the element, such as on a canvas.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The element's registered ID to right-click"
+    },
+    "position": {
+     "type": "object",
+     "properties": {
+      "x": {
+       "type": "number"
+      },
+      "y": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "x",
+      "y"
+     ],
+     "additionalProperties": false,
+     "description": "The point on the element to right-click, in CSS px from the element's border-box top-left corner: x to the right, y down. Element-relative, not viewport or screenshot coordinates. Omit it to aim at the element's centre. Sent unchanged as params.position."
+    }
+   },
+   "required": [
+    "element_id"
+   ]
+  }
+ },
+ {
+  "name": "ui_clear",
+  "description": "Clear the value of an input element in the runner's UI.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The element's registered ID to clear"
+    }
+   },
+   "required": [
+    "element_id"
+   ]
+  }
+ },
+ {
+  "name": "ui_select",
+  "description": "Select an option in a dropdown/select element in the runner's UI.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The element's registered ID"
+    },
+    "value": {
+     "type": "string",
+     "description": "The value to select"
+    },
+    "by_label": {
+     "type": "boolean",
+     "description": "Select by label text instead of value",
+     "default": false
+    }
+   },
+   "required": [
+    "element_id",
+    "value"
+   ]
+  }
+ },
+ {
+  "name": "ui_scroll",
+  "description": "Scroll within an element in the runner's UI.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The element's registered ID to scroll"
+    },
+    "direction": {
+     "type": "string",
+     "enum": [
+      "up",
+      "down",
+      "left",
+      "right"
+     ],
+     "description": "Scroll direction"
+    },
+    "amount": {
+     "type": "number",
+     "description": "Scroll amount in pixels"
+    }
+   },
+   "required": [
+    "element_id"
+   ]
+  }
+ },
+ {
+  "name": "ui_check",
+  "description": "Check a checkbox element in the runner's UI.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The checkbox element's registered ID"
+    }
+   },
+   "required": [
+    "element_id"
+   ]
+  }
+ },
+ {
+  "name": "ui_uncheck",
+  "description": "Uncheck a checkbox element in the runner's UI.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The checkbox element's registered ID"
+    }
+   },
+   "required": [
+    "element_id"
+   ]
+  }
+ },
+ {
+  "name": "ui_toggle",
+  "description": "Toggle a checkbox element in the runner's UI.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The checkbox element's registered ID"
+    }
+   },
+   "required": [
+    "element_id"
+   ]
+  }
+ },
+ {
+  "name": "ui_set_value",
+  "description": "Set the value of an input element directly in the runner's UI.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The element's registered ID"
+    },
+    "value": {
+     "type": "string",
+     "description": "The value to set"
+    }
+   },
+   "required": [
+    "element_id",
+    "value"
+   ]
+  }
+ },
+ {
+  "name": "ui_drag",
+  "description": "Drag an element to a target in the runner's UI.\n\nDrag from source element to target element or position. Give exactly one of\ntarget_element_id and target_position; source_offset and target_offset aim at a\npoint inside the source and target elements.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The source element's registered ID to drag"
+    },
+    "target_element_id": {
+     "type": "string",
+     "description": "The target element's registered ID to drop on. Give exactly one of this and target_position."
+    },
+    "source_offset": {
+     "type": "object",
+     "properties": {
+      "x": {
+       "type": "number"
+      },
+      "y": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "x",
+      "y"
+     ],
+     "additionalProperties": false,
+     "description": "The point on the source element to press at, in CSS px from the source element's border-box top-left corner: x to the right, y down. Omit it to press at the source element's centre. Sent unchanged as params.sourceOffset."
+    },
+    "target_offset": {
+     "type": "object",
+     "properties": {
+      "x": {
+       "type": "number"
+      },
+      "y": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "x",
+      "y"
+     ],
+     "additionalProperties": false,
+     "description": "The point on the target element to release at, in CSS px from the target element's border-box top-left corner: x to the right, y down. Omit it to release at the target element's centre. Only with target_element_id. Sent unchanged as params.targetOffset."
+    },
+    "target_position": {
+     "type": "object",
+     "properties": {
+      "x": {
+       "type": "number"
+      },
+      "y": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "x",
+      "y"
+     ],
+     "additionalProperties": false,
+     "description": "The point to release at, in client (viewport) CSS px: x from the viewport's left edge, y from its top. An alternative to target_element_id: give exactly one of the two. Sent unchanged as params.targetPosition."
+    },
+    "steps": {
+     "type": "number",
+     "description": "Number of intermediate mousemove steps (default: 10)"
+    },
+    "hold_delay": {
+     "type": "number",
+     "description": "Delay in ms before first move (default: 100)"
+    }
+   },
+   "required": [
+    "element_id"
+   ]
+  }
+ },
+ {
+  "name": "ui_submit",
+  "description": "Submit the form containing the element in the runner's UI.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The element's registered ID (element or its parent form)"
+    }
+   },
+   "required": [
+    "element_id"
+   ]
+  }
+ },
+ {
+  "name": "ui_reset",
+  "description": "Reset the form containing the element in the runner's UI.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The element's registered ID (element or its parent form)"
+    }
+   },
+   "required": [
+    "element_id"
+   ]
+  }
+ },
+ {
+  "name": "sdk_connect",
+  "description": "Connect to an SDK-integrated web app.\n\nProvide the app's URL to establish a connection. The runner will discover\nthe SDK endpoints and begin tracking UI elements.\n\nExample: Connect to qontinui-web at http://localhost:3001",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "url": {
+     "type": "string",
+     "description": "The app URL (e.g., 'http://localhost:3001')"
+    }
+   },
+   "required": [
+    "url"
+   ]
+  }
+ },
+ {
+  "name": "sdk_disconnect",
+  "description": "Disconnect from the SDK app.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  }
+ },
+ {
+  "name": "sdk_status",
+  "description": "Check SDK app connection status.\n\nReturns whether connected, the app URL, and available capabilities.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  }
+ },
+ {
+  "name": "sdk_snapshot",
+  "description": "Get a complete snapshot of the SDK app's UI.\n\nReturns all registered elements with their current state including:\n- Element ID, type, and label\n- Bounding box (x, y, width, height)\n- Visibility and enabled state\n- Available actions\n- Content metadata (for content elements like headings, paragraphs, badges, etc.)\n\nUse agent_mode=true for compact output with short refs (@e1, @e2).\nUse interactive_only=true to exclude content elements.\nUse max_elements to limit output size.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "include_content": {
+     "type": "boolean",
+     "description": "Include content (non-interactive) elements like headings, paragraphs, badges, metrics, etc. Defaults to true. Set to false to only get interactive elements.",
+     "default": true
+    },
+    "agent_mode": {
+     "type": "boolean",
+     "description": "Compact output with short refs (@e1, @e2). Use refs in subsequent actions. Full details via sdk_get_element.",
+     "default": false
+    },
+    "interactive_only": {
+     "type": "boolean",
+     "description": "Only return interactive elements (buttons, inputs, links). Excludes static content. Overrides include_content.",
+     "default": false
+    },
+    "max_elements": {
+     "type": "integer",
+     "description": "Max elements to return. Remaining summarized as count."
+    },
+    "max_content_length": {
+     "type": "integer",
+     "description": "Max chars per text field (label, value). Longer values truncated."
+    }
+   },
+   "required": []
+  }
+ },
+ {
+  "name": "ui_clipboard_read",
+  "description": "Read the current system clipboard text content (Control mode).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  }
+ },
+ {
+  "name": "ui_clipboard_write",
+  "description": "Write text to the system clipboard (Control mode).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "text": {
+     "type": "string",
+     "description": "Text to write to the clipboard."
+    }
+   },
+   "required": [
+    "text"
+   ]
+  }
+ },
+ {
+  "name": "sdk_clipboard_read",
+  "description": "Read the current system clipboard text content (SDK mode).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  }
+ },
+ {
+  "name": "sdk_clipboard_write",
+  "description": "Write text to the system clipboard (SDK mode).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "text": {
+     "type": "string",
+     "description": "Text to write to the clipboard."
+    }
+   },
+   "required": [
+    "text"
+   ]
+  }
+ },
+ {
+  "name": "sdk_forms",
+  "description": "Get form state from the connected SDK app.\n\nReturns structured data about all forms on the page:\n- Form fields with current values, labels, and types\n- Validation errors (detected via HTML5 API, ARIA, CSS heuristics)\n- Required fields and constraint attributes (pattern, min/max, length)\n- Dirty state (whether fields have been modified)\n- Submit button identification\n- Form purpose inference (Login, Registration, Search, etc.)\n\nUse this to understand form state before filling, to verify field values\nafter typing, and to detect validation errors after submission.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  }
+ },
+ {
+  "name": "ui_forms",
+  "description": "Get form state from the runner's own UI (Control mode).\n\nSame as sdk_forms but for the runner's React frontend.\nReturns forms, fields, values, validation errors, and dirty state.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  }
+ },
+ {
+  "name": "sdk_fill_form",
+  "description": "Fill multiple form fields atomically in the connected SDK app.\n\nAccepts a map of field IDs to values and sets each field with proper event\ndispatching (change, input events). Use sdk_forms first to discover field IDs.\n\nReturns per-field success/failure results with any validation errors.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "fields": {
+     "type": "object",
+     "description": "Map of element ID to value. Values can be strings, booleans (for checkboxes), or string arrays (for multi-select)."
+    },
+    "triggerValidation": {
+     "type": "boolean",
+     "description": "Whether to trigger validation after filling. Defaults to true.",
+     "default": true
+    },
+    "clearFirst": {
+     "type": "boolean",
+     "description": "Whether to clear existing values before filling. Defaults to true.",
+     "default": true
+    }
+   },
+   "required": [
+    "fields"
+   ]
+  }
+ },
+ {
+  "name": "ui_fill_form",
+  "description": "Fill multiple form fields atomically in the runner's own UI (Control mode).\n\nSame as sdk_fill_form but for the runner's React frontend.\nAccepts a map of field IDs to values and sets each field with proper event dispatching.\nReturns per-field success/failure results.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "fields": {
+     "type": "object",
+     "description": "Map of element ID to value. Values can be strings, booleans (for checkboxes), or string arrays (for multi-select)."
+    },
+    "triggerValidation": {
+     "type": "boolean",
+     "description": "Whether to trigger validation after filling. Defaults to true.",
+     "default": true
+    },
+    "clearFirst": {
+     "type": "boolean",
+     "description": "Whether to clear existing values before filling. Defaults to true.",
+     "default": true
+    }
+   },
+   "required": [
+    "fields"
+   ]
+  }
+ },
+ {
+  "name": "sdk_form_snapshot",
+  "description": "Capture a snapshot of all form state in the connected SDK app.\n\nReturns a FormSnapshot with all forms and their field states (values,\nvalidation, dirty flags). Use before and after an action, then pass both\nsnapshots to sdk_form_diff to see what changed.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  }
+ },
+ {
+  "name": "ui_form_snapshot",
+  "description": "Capture a snapshot of all form state in the runner's own UI (Control mode).\n\nSame as sdk_form_snapshot but for the runner's React frontend.\nReturns a FormSnapshot to use with ui_form_diff.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  }
+ },
+ {
+  "name": "sdk_form_diff",
+  "description": "Compare two form snapshots to see what changed in the connected SDK app.\n\nPass the 'before' and 'after' snapshots from sdk_form_snapshot. Returns a\ndiff showing changed fields with before/after values, added/removed fields,\nand a human-readable summary.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "before": {
+     "type": "object",
+     "description": "The before snapshot from sdk_form_snapshot."
+    },
+    "after": {
+     "type": "object",
+     "description": "The after snapshot from sdk_form_snapshot."
+    }
+   },
+   "required": [
+    "before",
+    "after"
+   ]
+  }
+ },
+ {
+  "name": "ui_form_diff",
+  "description": "Compare two form snapshots to see what changed in the runner's own UI.\n\nSame as sdk_form_diff but for the runner's React frontend.\nPass the 'before' and 'after' snapshots from ui_form_snapshot.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "before": {
+     "type": "object",
+     "description": "The before snapshot from ui_form_snapshot."
+    },
+    "after": {
+     "type": "object",
+     "description": "The after snapshot from ui_form_snapshot."
+    }
+   },
+   "required": [
+    "before",
+    "after"
+   ]
+  }
+ },
+ {
+  "name": "sdk_elements",
+  "description": "List all registered UI elements in the SDK app.\n\nReturns element IDs, types, labels, and current state.\nSupports filtering by content type to find specific kinds of elements.\nUse agent_mode=true for compact output with short refs (@e1, @e2).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "content_only": {
+     "type": "boolean",
+     "description": "If true, only return content (non-interactive) elements like headings, paragraphs, badges, metrics, etc. Defaults to false (returns all elements).",
+     "default": false
+    },
+    "content_types": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "enum": [
+       "heading",
+       "paragraph",
+       "list-item",
+       "table-cell",
+       "table-header",
+       "label",
+       "caption",
+       "blockquote",
+       "code-block",
+       "badge",
+       "status-message",
+       "metric-value",
+       "description-text",
+       "nav-text",
+       "content-generic"
+      ]
+     },
+     "description": "Filter to elements matching specific content types. Example: ['heading', 'badge', 'metric-value'] to find headings, badges, and metric values on the page."
+    },
+    "agent_mode": {
+     "type": "boolean",
+     "description": "Compact output with short refs (@e1, @e2). Use refs in subsequent actions.",
+     "default": false
+    },
+    "max_elements": {
+     "type": "integer",
+     "description": "Max elements to return. Remaining summarized as count."
+    },
+    "max_content_length": {
+     "type": "integer",
+     "description": "Max chars per text field (label, value). Longer values truncated."
+    }
+   },
+   "required": []
+  }
+ },
+ {
+  "name": "sdk_discover",
+  "description": "Trigger element discovery in the SDK app.\n\nForces a fresh scan of the page for all UI elements.\nSupports filtering to find only interactive or content elements.\nCall this if elements aren't showing up in sdk_snapshot or sdk_elements.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "interactive_only": {
+     "type": "boolean",
+     "description": "Only discover interactive elements (buttons, inputs, etc.). Defaults to false.",
+     "default": false
+    },
+    "include_content": {
+     "type": "boolean",
+     "description": "Include content (non-interactive) elements like headings, paragraphs, badges, metrics, etc. Defaults to true. Ignored if interactive_only is true.",
+     "default": true
+    },
+    "content_roles": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "enum": [
+       "heading",
+       "body-text",
+       "list-item",
+       "table-cell",
+       "table-header",
+       "label",
+       "caption",
+       "quote",
+       "code",
+       "badge",
+       "status",
+       "metric",
+       "description",
+       "navigation",
+       "generic"
+      ]
+     },
+     "description": "Filter content elements to these roles. Only applies when content elements are included. Example: ['heading', 'metric'] to only discover headings and metrics."
+    }
+   },
+   "required": []
+  }
+ },
+ {
+  "name": "sdk_get_element",
+  "description": "Get detailed information about a specific element.\n\nReturns the element's full state including bounds, visibility,\nenabled state, text content, and available actions.\nAccepts refs like @e1 from agent_mode snapshots.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The element's registered ID or agent ref (e.g., '@e1')"
+    },
+    "max_content_length": {
+     "type": "integer",
+     "description": "Max chars per text field. Longer values truncated."
+    }
+   },
+   "required": [
+    "element_id"
+   ]
+  }
+ },
+ {
+  "name": "sdk_click",
+  "description": "Click an element in the SDK app by its registered ID.\n\nUse sdk_snapshot or sdk_elements first to find the element_id.\nAccepts refs like @e1 from agent_mode snapshots.\nPass position to aim at a point inside the element, such as on a canvas.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The element's registered ID or agent ref (@e1)"
+    },
+    "position": {
+     "type": "object",
+     "properties": {
+      "x": {
+       "type": "number"
+      },
+      "y": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "x",
+      "y"
+     ],
+     "additionalProperties": false,
+     "description": "The point on the element to click, in CSS px from the element's border-box top-left corner: x to the right, y down. Element-relative, not viewport or screenshot coordinates. Omit it to aim at the element's centre. Sent unchanged as params.position. Honoured from the ui-bridge SDK release with positioned primary clicks (planned as 0.78.0); an older SDK accepts it without refusing and may not act on it, so the reply names what was sent, not where it landed."
+    },
+    "click_count": {
+     "type": "integer",
+     "minimum": 1,
+     "description": "How many clicks to send at the point, each a press, a release and a click, with the clicks' detail counting 1..n; a dblclick follows the second click, as a browser sends it. Default 1. Sent as params.clickCount. click with click_count 2 sends the same events as the double-click action. Honoured from the ui-bridge SDK release with positioned primary clicks (planned as 0.78.0); an older SDK accepts it without refusing and may not act on it, so the reply names what was sent, not where it landed."
+    },
+    "hold_duration": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "Milliseconds each press is held before its release. Default 0 (no hold). Sent as params.holdDuration. Honoured from the ui-bridge SDK release with positioned primary clicks (planned as 0.78.0); an older SDK accepts it without refusing and may not act on it, so the reply names what was sent, not where it landed."
+    }
+   },
+   "required": [
+    "element_id"
+   ]
+  }
+ },
+ {
+  "name": "sdk_type",
+  "description": "Type text into an input element in the SDK app.\n\nUse sdk_snapshot first to find the element_id of the input field.\nAccepts refs like @e1 from agent_mode snapshots.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The element's registered ID or agent ref (@e1)"
+    },
+    "text": {
+     "type": "string",
+     "description": "The text to type"
+    }
+   },
+   "required": [
+    "element_id",
+    "text"
+   ]
+  }
+ },
+ {
+  "name": "sdk_clear",
+  "description": "Clear an input element in the SDK app.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The element's registered ID to clear"
+    }
+   },
+   "required": [
+    "element_id"
+   ]
+  }
+ },
+ {
+  "name": "sdk_select",
+  "description": "Select an option in a dropdown in the SDK app.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The element's registered ID"
+    },
+    "value": {
+     "type": "string",
+     "description": "The value to select"
+    }
+   },
+   "required": [
+    "element_id",
+    "value"
+   ]
+  }
+ },
+ {
+  "name": "sdk_focus",
+  "description": "Focus an element in the SDK app.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The element's registered ID"
+    }
+   },
+   "required": [
+    "element_id"
+   ]
+  }
+ },
+ {
+  "name": "sdk_blur",
+  "description": "Remove focus from an element in the SDK app.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The element's registered ID"
+    }
+   },
+   "required": [
+    "element_id"
+   ]
+  }
+ },
+ {
+  "name": "sdk_hover",
+  "description": "Hover over an element in the SDK app. Pass position to aim at a point inside the element, such as on a canvas.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The element's registered ID"
+    },
+    "position": {
+     "type": "object",
+     "properties": {
+      "x": {
+       "type": "number"
+      },
+      "y": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "x",
+      "y"
+     ],
+     "additionalProperties": false,
+     "description": "The point on the element to hover over, in CSS px from the element's border-box top-left corner: x to the right, y down. Element-relative, not viewport or screenshot coordinates. Omit it to aim at the element's centre. Sent unchanged as params.position. Honoured from the ui-bridge SDK release with positioned primary clicks (planned as 0.78.0); an older SDK accepts it without refusing and may not act on it, so the reply names what was sent, not where it landed."
+    }
+   },
+   "required": [
+    "element_id"
+   ]
+  }
+ },
+ {
+  "name": "sdk_double_click",
+  "description": "Double-click an element in the SDK app. Pass position to aim at a point inside the element, such as on a canvas.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The element's registered ID"
+    },
+    "position": {
+     "type": "object",
+     "properties": {
+      "x": {
+       "type": "number"
+      },
+      "y": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "x",
+      "y"
+     ],
+     "additionalProperties": false,
+     "description": "The point on the element to double-click, in CSS px from the element's border-box top-left corner: x to the right, y down. Element-relative, not viewport or screenshot coordinates. Omit it to aim at the element's centre. Sent unchanged as params.position. Honoured from the ui-bridge SDK release with positioned primary clicks (planned as 0.78.0); an older SDK accepts it without refusing and may not act on it, so the reply names what was sent, not where it landed."
+    },
+    "hold_duration": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "Milliseconds each press is held before its release. Default 0 (no hold). Sent as params.holdDuration. Honoured from the ui-bridge SDK release with positioned primary clicks (planned as 0.78.0); an older SDK accepts it without refusing and may not act on it, so the reply names what was sent, not where it landed."
+    }
+   },
+   "required": [
+    "element_id"
+   ]
+  }
+ },
+ {
+  "name": "sdk_right_click",
+  "description": "Right-click an element in the SDK app. Pass position to aim at a point inside the element, such as on a canvas.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The element's registered ID"
+    },
+    "position": {
+     "type": "object",
+     "properties": {
+      "x": {
+       "type": "number"
+      },
+      "y": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "x",
+      "y"
+     ],
+     "additionalProperties": false,
+     "description": "The point on the element to right-click, in CSS px from the element's border-box top-left corner: x to the right, y down. Element-relative, not viewport or screenshot coordinates. Omit it to aim at the element's centre. Sent unchanged as params.position."
+    }
+   },
+   "required": [
+    "element_id"
+   ]
+  }
+ },
+ {
+  "name": "sdk_scroll",
+  "description": "Scroll within an element in the SDK app.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The element's registered ID"
+    },
+    "direction": {
+     "type": "string",
+     "enum": [
+      "up",
+      "down",
+      "left",
+      "right"
+     ],
+     "description": "Scroll direction"
+    },
+    "amount": {
+     "type": "number",
+     "description": "Scroll amount in pixels"
+    }
+   },
+   "required": [
+    "element_id"
+   ]
+  }
+ },
+ {
+  "name": "sdk_check",
+  "description": "Check a checkbox in the SDK app.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The checkbox element's registered ID"
+    }
+   },
+   "required": [
+    "element_id"
+   ]
+  }
+ },
+ {
+  "name": "sdk_uncheck",
+  "description": "Uncheck a checkbox in the SDK app.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The checkbox element's registered ID"
+    }
+   },
+   "required": [
+    "element_id"
+   ]
+  }
+ },
+ {
+  "name": "sdk_toggle",
+  "description": "Toggle a checkbox in the SDK app.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The checkbox element's registered ID"
+    }
+   },
+   "required": [
+    "element_id"
+   ]
+  }
+ },
+ {
+  "name": "sdk_set_value",
+  "description": "Set the value of an input element directly in the SDK app.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The element's registered ID"
+    },
+    "value": {
+     "type": "string",
+     "description": "The value to set"
+    }
+   },
+   "required": [
+    "element_id",
+    "value"
+   ]
+  }
+ },
+ {
+  "name": "sdk_drag",
+  "description": "Drag an element to a target in the SDK app. Give exactly one of target_element_id and target_position; source_offset and target_offset aim at a point inside the source and target elements.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The source element's registered ID"
+    },
+    "target_element_id": {
+     "type": "string",
+     "description": "The target element's registered ID. Give exactly one of this and target_position."
+    },
+    "source_offset": {
+     "type": "object",
+     "properties": {
+      "x": {
+       "type": "number"
+      },
+      "y": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "x",
+      "y"
+     ],
+     "additionalProperties": false,
+     "description": "The point on the source element to press at, in CSS px from the source element's border-box top-left corner: x to the right, y down. Omit it to press at the source element's centre. Sent unchanged as params.sourceOffset."
+    },
+    "target_offset": {
+     "type": "object",
+     "properties": {
+      "x": {
+       "type": "number"
+      },
+      "y": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "x",
+      "y"
+     ],
+     "additionalProperties": false,
+     "description": "The point on the target element to release at, in CSS px from the target element's border-box top-left corner: x to the right, y down. Omit it to release at the target element's centre. Only with target_element_id. Sent unchanged as params.targetOffset."
+    },
+    "target_position": {
+     "type": "object",
+     "properties": {
+      "x": {
+       "type": "number"
+      },
+      "y": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "x",
+      "y"
+     ],
+     "additionalProperties": false,
+     "description": "The point to release at, in client (viewport) CSS px: x from the viewport's left edge, y from its top. An alternative to target_element_id: give exactly one of the two. Sent unchanged as params.targetPosition."
+    },
+    "steps": {
+     "type": "number",
+     "description": "Number of intermediate mousemove steps (default: 10)"
+    }
+   },
+   "required": [
+    "element_id"
+   ]
+  }
+ },
+ {
+  "name": "sdk_submit",
+  "description": "Submit the form containing the element in the SDK app.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The element's registered ID"
+    }
+   },
+   "required": [
+    "element_id"
+   ]
+  }
+ },
+ {
+  "name": "sdk_reset",
+  "description": "Reset the form containing the element in the SDK app.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "The element's registered ID"
+    }
+   },
+   "required": [
+    "element_id"
+   ]
+  }
+ },
+ {
+  "name": "sdk_ai_search",
+  "description": "Search for elements by natural language description.\n\nFinds elements matching a text description using AI.\nExample: 'the login button' or 'email input field'\n\nSupports optional content filters to narrow results to specific content types.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "text": {
+     "type": "string",
+     "description": "Natural language description of the element to find"
+    },
+    "content_role": {
+     "type": "string",
+     "enum": [
+      "heading",
+      "body-text",
+      "list-item",
+      "table-cell",
+      "table-header",
+      "label",
+      "caption",
+      "quote",
+      "code",
+      "badge",
+      "status",
+      "metric",
+      "description",
+      "navigation",
+      "generic"
+     ],
+     "description": "Filter results to elements with this content role. Example: 'metric' to find only metric/statistic values."
+    },
+    "content_types": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "enum": [
+       "heading",
+       "paragraph",
+       "list-item",
+       "table-cell",
+       "table-header",
+       "label",
+       "caption",
+       "blockquote",
+       "code-block",
+       "badge",
+       "status-message",
+       "metric-value",
+       "description-text",
+       "nav-text",
+       "content-generic"
+      ]
+     },
+     "description": "Filter results to elements matching these content types. Example: ['heading', 'badge'] to only search headings and badges."
+    }
+   },
+   "required": [
+    "text"
+   ]
+  }
+ },
+ {
+  "name": "sdk_find",
+  "description": "Find an element by natural language description with spatial and relational context.\n\nMore powerful than sdk_ai_search — handles spatial references, container scoping,\nordinals, state filters, and auto-detects active modals.\n\nExamples:\n- \"close button near Terminal 1 tab\"\n- \"email input in the login form\"\n- \"the third row in the table\"\n- \"disabled save button\"\n- \"save button\" (when a modal is open, auto-prefers the modal's save button)\n\nReturns: element ID, confidence, match reasons, and alternatives for disambiguation.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "query": {
+     "type": "string",
+     "description": "Natural language element description. Supports spatial refs ('near X', 'above Y'), containers ('in the form'), ordinals ('third item'), and state filters ('disabled button')."
+    },
+    "context": {
+     "type": "string",
+     "description": "Optional context hint (e.g., 'in the dialog', 'sidebar')"
+    },
+    "confidence_threshold": {
+     "type": "number",
+     "description": "Minimum confidence threshold 0-1 (default: 0.5)"
+    }
+   },
+   "required": [
+    "query"
+   ]
+  }
+ },
+ {
+  "name": "sdk_ai_execute",
+  "description": "Execute an action by natural language instruction.\n\nInterprets the instruction and performs the appropriate action.\nExample: 'click the Submit button' or 'type hello into the search field'",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "instruction": {
+     "type": "string",
+     "description": "Natural language instruction to execute"
+    }
+   },
+   "required": [
+    "instruction"
+   ]
+  }
+ },
+ {
+  "name": "sdk_ai_assert",
+  "description": "Assert that an element is in a state.\n\nFinds the element by ID or description and checks the state. A failed\nassertion returns an error carrying the SDK's failure reason and code.\nExample: assert 'error message' is 'hidden'\n\nWith no SDK app connected, the runner checks its own UI instead, and reads\nthe assertion as a sentence: a description containing \"no\", \"not\" or a state\nword can then be read as a different assertion.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "text": {
+     "type": "string",
+     "description": "Element ID or description to find"
+    },
+    "state": {
+     "type": "string",
+     "enum": [
+      "visible",
+      "hidden",
+      "enabled",
+      "disabled",
+      "focused",
+      "checked",
+      "unchecked",
+      "exists",
+      "notExists"
+     ],
+     "description": "State to assert (default: exists)"
+    }
+   },
+   "required": [
+    "text"
+   ]
+  }
+ },
+ {
+  "name": "sdk_page_summary",
+  "description": "Get an AI-friendly summary of the current page.\n\nReturns a structured summary of the page layout, navigation,\nkey elements, and overall state.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  }
+ },
+ {
+  "name": "sdk_screenshot",
+  "description": "Capture a screenshot of an SDK app or device through the runner's\nPOST /ui-bridge/vision/capture route.\n\nReturns the image (the runner's default `claude` contract), with its pixel size and\nthe runner's cache-key hash.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "target": {
+     "type": "string",
+     "description": "The SDK app or device to capture, as the runner knows it: a registered app id, a paired device id, or an adb serial (POST /ui-bridge/vision/capture `target`). Required: without it the runner would capture its own window, not the app."
+    }
+   },
+   "required": [
+    "target"
+   ]
+  }
+ },
+ {
+  "name": "sdk_page_refresh",
+  "description": "Refresh the current page in the connected SDK app.\n\nTriggers a full page reload. The UI Bridge connection will\nre-establish automatically after the page reloads.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  }
+ },
+ {
+  "name": "sdk_page_navigate",
+  "description": "Navigate the connected SDK app to a specific URL.\n\nChanges the page location. Useful for navigating to a different\nroute or page within the app.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "url": {
+     "type": "string",
+     "description": "The URL to navigate to (e.g., 'http://localhost:3001/dashboard')"
+    }
+   },
+   "required": [
+    "url"
+   ]
+  }
+ },
+ {
+  "name": "sdk_page_go_back",
+  "description": "Go back in browser history in the connected SDK app.\n\nEquivalent to clicking the browser's back button.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  }
+ },
+ {
+  "name": "sdk_page_go_forward",
+  "description": "Go forward in browser history in the connected SDK app.\n\nEquivalent to clicking the browser's forward button.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  }
+ },
+ {
+  "name": "sdk_analyze_data",
+  "description": "Extract labeled data values from the connected SDK app's page.\n\nReturns each data-bearing element with its label, raw value, normalized value,\nand classified data type (text, number, currency, date, email, etc.).\nUseful for understanding what data is displayed on the page.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  }
+ },
+ {
+  "name": "sdk_analyze_regions",
+  "description": "Segment the connected SDK app's page into semantic regions.\n\nReturns detected regions (header, navigation, sidebar, main-content, footer,\nform, table, card, modal, toolbar) with their bounding boxes and element IDs.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  }
+ },
+ {
+  "name": "sdk_analyze_structured_data",
+  "description": "Extract tables and lists from the connected SDK app's page.\n\nDetects grid-like spatial arrangements as tables (with column headers and rows)\nand repeating element patterns as lists (with field schemas and items).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  }
+ },
+ {
+  "name": "sdk_cross_app_compare",
+  "description": "Compare two SDK-integrated apps side by side.\n\nConnects to source and target apps sequentially, captures semantic snapshots\nfrom both, then runs a full cross-app comparison analysis.\n\nReturns a report with scores (0-1) for:\n- Data completeness: how many source fields exist in target\n- Format alignment: whether matching fields use the same display format\n- Presentation alignment: layout similarity (grid, hierarchy, density)\n- Navigation parity: how many nav items are matched\n- Action parity: whether matched elements have the same interactions\n- Overall score: weighted combination\n\nAlso compares content elements between apps:\n- Headings: matched, changed, source-only, target-only\n- Metrics: matched values, changed values, missing metrics\n- Statuses/badges: matched, changed indicators\n- Labels: matched, source-only, target-only\n- Tables: column structure, row counts, cell value differences\n- Heading hierarchy: heading level distribution differences\n\nReturns a prioritized list of issues (errors, warnings, info) including\ncontent differences.\n\nSet include_components=true to also fetch and compare registered components\n(state keys, actions) between the two apps.\n\nExample: Compare Runner (localhost:1420) with qontinui-web (localhost:3001)",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "source_url": {
+     "type": "string",
+     "description": "URL of the source app (e.g., 'http://localhost:1420')"
+    },
+    "target_url": {
+     "type": "string",
+     "description": "URL of the target app (e.g., 'http://localhost:3001')"
+    },
+    "include_components": {
+     "type": "boolean",
+     "description": "Also fetch and compare registered components between apps",
+     "default": false
+    }
+   },
+   "required": [
+    "source_url",
+    "target_url"
+   ]
+  }
+ },
+ {
+  "name": "ui_diff",
+  "description": "Show what changed since the last ui_snapshot.\n\nReturns appeared, disappeared, and modified elements.\nMust call ui_snapshot at least once before using this.\nIf agent_mode was used, includes refs in the output.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  }
+ },
+ {
+  "name": "sdk_diff",
+  "description": "Show what changed since the last sdk_snapshot.\n\nReturns appeared, disappeared, and modified elements.\nMust call sdk_snapshot at least once before using this.\nIf agent_mode was used, includes refs in the output.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  }
+ },
+ {
+  "name": "ui_annotated_screenshot",
+  "description": "Capture a screenshot of the runner's UI with element labels overlaid.\n\nEach visible element gets a numbered overlay (@e1, @e2) matching agent mode refs.\nSupports annotation modes for different visualization styles:\n- \"interactive\" (default): Only interactive elements (buttons, inputs, links)\n- \"all\": All elements including content\n- \"validation\": Color-code by validation state (red=error, green=valid, orange=required)\n- \"modal\": Dim background, highlight only elements inside the topmost modal\n- \"state\": Color-code by element state (blue=focused, gray=disabled, red=error, green=valid)\n- \"relationships\": Draw connector lines between related elements (aria-controls, labels, etc.)\n- \"accessibility\": Accessibility audit overlay (focus order, touch targets, missing labels)\n- \"boxmodel\": DevTools-style box model overlay (margin/border/padding/content boxes)\n\nIncludes viewport indicators (scroll arrows, off-screen count, minimap) when viewport data available.\n\nSupports smart cropping:\n- \"full\" (default): Entire screenshot\n- \"viewport\": Crop to visible viewport area\n- \"modal\": Crop to modal bounds (with padding)",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "mode": {
+     "type": "string",
+     "enum": [
+      "interactive",
+      "all",
+      "validation",
+      "modal",
+      "state",
+      "relationships",
+      "accessibility",
+      "boxmodel"
+     ],
+     "description": "Annotation mode. Default: interactive."
+    },
+    "crop": {
+     "type": "string",
+     "enum": [
+      "full",
+      "viewport",
+      "modal"
+     ],
+     "description": "Crop mode. Default: full."
+    },
+    "scale": {
+     "type": "number",
+     "description": "Scale factor (0.25-2.0). Default: 1.0. A resample after annotation; it adds no detail. Any result over 1568px long edge is downscaled back to 1568px."
+    },
+    "format": {
+     "type": "string",
+     "enum": [
+      "png",
+      "jpeg",
+      "webp"
+     ],
+     "description": "Output format. Default: png."
+    },
+    "quality": {
+     "type": "integer",
+     "description": "JPEG/WebP quality (1-100). Default: 85."
+    },
+    "highlight_elements": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "Only annotate these element IDs/refs. Overrides mode filtering."
+    }
+   },
+   "required": []
+  }
+ },
+ {
+  "name": "sdk_annotated_screenshot",
+  "description": "Capture a screenshot of an SDK app (`target`) with element labels overlaid.\n\nEach visible element gets a numbered overlay (@e1, @e2) matching agent mode refs.\nSupports annotation modes for different visualization styles:\n- \"interactive\" (default): Only interactive elements (buttons, inputs, links)\n- \"all\": All elements including content\n- \"validation\": Color-code by validation state (red=error, green=valid, orange=required)\n- \"modal\": Dim background, highlight only elements inside the topmost modal\n- \"state\": Color-code by element state (blue=focused, gray=disabled, red=error, green=valid)\n- \"relationships\": Draw connector lines between related elements (aria-controls, labels, etc.)\n- \"accessibility\": Accessibility audit overlay (focus order, touch targets, missing labels)\n- \"boxmodel\": DevTools-style box model overlay (margin/border/padding/content boxes)\n\nIncludes viewport indicators (scroll arrows, off-screen count, minimap) when viewport data available.\n\nSupports smart cropping:\n- \"full\" (default): Entire screenshot\n- \"viewport\": Crop to visible viewport area\n- \"modal\": Crop to modal bounds (with padding)",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "target": {
+     "type": "string",
+     "description": "The SDK app or device to capture, as the runner knows it: a registered app id, a paired device id, or an adb serial (POST /ui-bridge/vision/capture `target`). Required: without it the runner would capture its own window, not the app."
+    },
+    "mode": {
+     "type": "string",
+     "enum": [
+      "interactive",
+      "all",
+      "validation",
+      "modal",
+      "state",
+      "relationships",
+      "accessibility",
+      "boxmodel"
+     ],
+     "description": "Annotation mode. Default: interactive."
+    },
+    "crop": {
+     "type": "string",
+     "enum": [
+      "full",
+      "viewport",
+      "modal"
+     ],
+     "description": "Crop mode. Default: full."
+    },
+    "scale": {
+     "type": "number",
+     "description": "Scale factor (0.25-2.0). Default: 1.0. A resample after annotation; it adds no detail. Any result over 1568px long edge is downscaled back to 1568px."
+    },
+    "format": {
+     "type": "string",
+     "enum": [
+      "png",
+      "jpeg",
+      "webp"
+     ],
+     "description": "Output format. Default: png."
+    },
+    "quality": {
+     "type": "integer",
+     "description": "JPEG/WebP quality (1-100). Default: 85."
+    },
+    "highlight_elements": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "Only annotate these element IDs/refs. Overrides mode filtering."
+    }
+   },
+   "required": [
+    "target"
+   ]
+  }
+ },
+ {
+  "name": "ui_element_screenshot",
+  "description": "Capture a cropped screenshot of a specific element in the runner's UI.\n\nReturns an image cropped to the element's bounding rectangle with configurable padding.\nUseful for inspecting individual components without full-page noise.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "Element ID or @ref to capture."
+    },
+    "padding": {
+     "type": "integer",
+     "description": "Pixels of padding around element. Default: 16."
+    },
+    "scale": {
+     "type": "number",
+     "description": "Scale factor (0.25-2.0). Default: 1.0."
+    },
+    "format": {
+     "type": "string",
+     "enum": [
+      "png",
+      "jpeg",
+      "webp"
+     ],
+     "description": "Output format. Default: png."
+    }
+   },
+   "required": [
+    "element_id"
+   ]
+  }
+ },
+ {
+  "name": "sdk_element_screenshot",
+  "description": "Capture a cropped screenshot of a specific element in the SDK app.\n\nReturns an image cropped to the element's bounding rectangle with configurable padding.\nUseful for inspecting individual components without full-page noise.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "Element ID or @ref to capture."
+    },
+    "target": {
+     "type": "string",
+     "description": "The SDK app or device to capture, as the runner knows it: a registered app id, a paired device id, or an adb serial (POST /ui-bridge/vision/capture `target`). Required: without it the runner would capture its own window, not the app."
+    },
+    "padding": {
+     "type": "integer",
+     "description": "Pixels of padding around element. Default: 16."
+    },
+    "scale": {
+     "type": "number",
+     "description": "Scale factor (0.25-2.0). Default: 1.0."
+    },
+    "format": {
+     "type": "string",
+     "enum": [
+      "png",
+      "jpeg",
+      "webp"
+     ],
+     "description": "Output format. Default: png."
+    }
+   },
+   "required": [
+    "element_id",
+    "target"
+   ]
+  }
+ },
+ {
+  "name": "sdk_screenshot_diff",
+  "description": "Compare the current SDK app screenshot against a saved baseline.\n\nReturns a diff image highlighting changed regions in red, plus change percentage\nand pass/fail result. Save a baseline first with sdk_screenshot_baseline_save.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "baseline_key": {
+     "type": "string",
+     "description": "Baseline key to compare against (typically a route/page name)."
+    },
+    "threshold": {
+     "type": "number",
+     "description": "Max allowed change percentage (0.0-1.0). Default: 0.01 (1%)."
+    },
+    "target": {
+     "type": "string",
+     "description": "The SDK app or device to capture, as the runner knows it: a registered app id, a paired device id, or an adb serial (POST /ui-bridge/vision/capture `target`). Required: without it the runner would capture its own window, not the app."
+    }
+   },
+   "required": [
+    "baseline_key",
+    "target"
+   ]
+  }
+ },
+ {
+  "name": "sdk_screenshot_baseline_save",
+  "description": "Save the current SDK app screenshot as a baseline for future comparisons.\n\nUse a descriptive key like the route name (e.g., 'dashboard', 'settings-page').\nThe baseline persists for the duration of this MCP session.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "baseline_key": {
+     "type": "string",
+     "description": "Key to save the baseline under (e.g., route name)."
+    },
+    "target": {
+     "type": "string",
+     "description": "The SDK app or device to capture, as the runner knows it: a registered app id, a paired device id, or an adb serial (POST /ui-bridge/vision/capture `target`). Required: without it the runner would capture its own window, not the app."
+    }
+   },
+   "required": [
+    "baseline_key",
+    "target"
+   ]
+  }
+ },
+ {
+  "name": "sdk_screenshot_baseline_list",
+  "description": "List all saved screenshot baselines.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  }
+ },
+ {
+  "name": "sdk_screenshot_before",
+  "description": "Capture the current SDK app screenshot as the 'before' state.\n\nCall this before performing an action, then use sdk_screenshot_after to\ncapture the result and get a side-by-side comparison.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "target": {
+     "type": "string",
+     "description": "The SDK app or device to capture, as the runner knows it: a registered app id, a paired device id, or an adb serial (POST /ui-bridge/vision/capture `target`). Required: without it the runner would capture its own window, not the app."
+    }
+   },
+   "required": [
+    "target"
+   ]
+  }
+ },
+ {
+  "name": "sdk_screenshot_after",
+  "description": "Capture the current state and compare with the saved 'before' screenshot.\n\nReturns a side-by-side comparison image showing before and after states,\nplus a diff overlay highlighting changes. Must call sdk_screenshot_before first.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "target": {
+     "type": "string",
+     "description": "The SDK app or device to capture, as the runner knows it: a registered app id, a paired device id, or an adb serial (POST /ui-bridge/vision/capture `target`). Required: without it the runner would capture its own window, not the app."
+    },
+    "layout": {
+     "type": "string",
+     "enum": [
+      "side-by-side",
+      "vertical"
+     ],
+     "description": "Comparison layout. Default: side-by-side."
+    }
+   },
+   "required": [
+    "target"
+   ]
+  }
+ },
+ {
+  "name": "sdk_visual_description",
+  "description": "Get a structured text description of the SDK app's visual layout.\n\nReturns a verbal summary: page info, viewport size, layout regions (header/sidebar/main/footer),\nelement type breakdown, interactive vs content count, modal/toast/error status, scroll position.\nUseful as a lightweight alternative to screenshots for understanding page layout.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  }
+ },
+ {
+  "name": "sdk_screenshot_delta",
+  "description": "Get an incremental screenshot of the SDK app, sending only changed regions.\n\nOn first call, returns the full image. On subsequent calls, returns only the tile\npatches that changed since the last call. Dramatically reduces bandwidth for agents\ntaking many sequential screenshots (e.g., monitoring for visual changes).\n\nReturns: text summary of changes + changed tile data as JSON.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "target": {
+     "type": "string",
+     "description": "The SDK app or device to capture, as the runner knows it: a registered app id, a paired device id, or an adb serial (POST /ui-bridge/vision/capture `target`). Required: without it the runner would capture its own window, not the app."
+    },
+    "reset": {
+     "type": "boolean",
+     "description": "Reset delta state, forcing a full capture. Default: false."
+    }
+   },
+   "required": [
+    "target"
+   ]
+  }
+ },
+ {
+  "name": "sdk_design_styles",
+  "description": "Get extended computed styles (~40 CSS properties) for element(s) in the connected SDK app.\n\nReturns layout, typography, visual, and effect properties. Optionally includes\ninteraction state variations (hover, focus, active, disabled) showing style diffs.\n\nUse this to inspect how an element is actually styled.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "Element ID to inspect. If omitted, returns styles for all elements."
+    },
+    "include_state_variations": {
+     "type": "boolean",
+     "description": "Also capture hover/focus/active/disabled style variations.",
+     "default": false
+    }
+   },
+   "required": []
+  }
+ },
+ {
+  "name": "sdk_design_state_styles",
+  "description": "Get styles across interaction states for an element.\n\nOn web: dispatches synthetic events to trigger hover, focus, active, disabled states.\nOn native (React Native): returns pressed, focused, disabled state variations from\ndeclarative style overrides. Hover and active are not applicable on mobile.\n\nReturns a diff showing which properties change in each state.\nUseful for verifying hover effects, focus rings, pressed feedback, etc.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "Element ID to inspect."
+    },
+    "states": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "enum": [
+       "hover",
+       "focus",
+       "active",
+       "disabled",
+       "pressed"
+      ]
+     },
+     "description": "Which states to capture. Defaults to all."
+    }
+   },
+   "required": [
+    "element_id"
+   ]
+  }
+ },
+ {
+  "name": "sdk_design_responsive",
+  "description": "Capture design snapshots at multiple viewport widths.\n\nOn web: constrains the document width to simulate responsive breakpoints.\n@media queries are NOT re-evaluated (the window keeps its real width); the\noutput reports the method, mediaQueriesReevaluated, timedOut and framesSkipped.\nOn native (React Native): returns a single snapshot at the current device\nscreen dimensions (RN cannot constrain screen width at runtime).\n\nPreset viewports (web only): mobile (375px), tablet (768px), desktop (1280px), wide (1920px).\nOr provide custom viewports as a label→width mapping.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "viewports": {
+     "type": "object",
+     "description": "Custom viewports as {\"label\": width_px}. Defaults to mobile/tablet/desktop/wide.",
+     "additionalProperties": {
+      "type": "integer"
+     }
+    },
+    "element_ids": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "Only include these elements. Defaults to all."
+    }
+   },
+   "required": []
+  }
+ },
+ {
+  "name": "sdk_design_audit",
+  "description": "Run a design audit: against a style guide when one is loaded or provided, else the SDK's built-in heuristics.\n\nWith a guide (loaded with sdk_design_load_guide, or passed inline as\n`guide`), validates element computed styles against the guide's tokens and\nrules. Returns pass/fail counts, failure counts per severity, and the\nfailing rows (element, rule, failed constraints), bounded by the SDK's\nmaxResults; a truncated list says so. `max_results` and `limit` raise the\nSDK's finding and element bounds; `include_passed` lists passing rule results\ntoo; `root_font_size_px` sets the root font size rem resolves against.\nThe tool prints at most `show_rows` rows (default 20) and counts the rest.\n\nWith no guide loaded or provided, the SDK runs its built-in heuristics\n(contrast, select-dark-mode, font-size, touch-target) instead. The tool then\nreturns the reason, the issues found and the heuristic coverage (which\nheuristics could not be fully measured), with NO pass/fail verdict against\nany guide. An answer whose findings cannot be read is returned as an error,\nnever as a clean audit.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "guide": {
+     "type": "object",
+     "description": "Inline StyleGuideConfig. Uses the loaded guide if omitted."
+    },
+    "element_ids": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "Only audit these elements. Defaults to all."
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "description": "Most elements to audit (SDK default applies when omitted). Raise it when the answer says the element limit cut the selection."
+    },
+    "max_results": {
+     "type": "integer",
+     "minimum": 1,
+     "description": "Most findings the SDK lists (SDK default applies when omitted). Raise it when the answer says the SDK cut the list at maxResults; raise show_rows to see the extra rows."
+    },
+    "show_rows": {
+     "type": "integer",
+     "minimum": 1,
+     "description": "Most failing rows / issues this tool prints (default 20); the rest are counted, not listed."
+    },
+    "include_passed": {
+     "type": "boolean",
+     "description": "Style-guide mode: the SDK lists passing rule results too (they count toward max_results). Default false."
+    },
+    "root_font_size_px": {
+     "type": "number",
+     "exclusiveMinimum": 0,
+     "description": "Style-guide mode: root font size rem resolves against. Default: measured from the page."
+    }
+   },
+   "required": []
+  }
+ },
+ {
+  "name": "sdk_design_load_guide",
+  "description": "Load a style guide for subsequent design audits.\n\nThe guide defines design tokens (colors, typography, spacing, etc.) and\nvalidation rules that constrain how elements should be styled.\n\nThe guide persists in memory until cleared or replaced.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "guide": {
+     "type": "object",
+     "description": "StyleGuideConfig JSON with version, name, tokens, and rules."
+    }
+   },
+   "required": [
+    "guide"
+   ]
+  }
+ },
+ {
+  "name": "sdk_design_review",
+  "description": "Compound design review: snapshot + state variations + audit + quality evaluation in one call.\n\nWorks with both web SDK and React Native SDK apps. On native, state variations\nuse pressed/focused/disabled instead of hover/focus/active/disabled, responsive\nsnapshots return only the current device dimensions, and pseudo-elements are empty.\n\nCaptures a full design snapshot, optionally captures state variations for\ninteractive elements, runs the design audit (against the loaded style guide;\nwith no guide loaded, the SDK's built-in heuristics -- contrast,\nselect-dark-mode, font-size, touch-target -- reported as issues plus heuristic\ncoverage, with no pass/fail verdict), and evaluates\nper-metric UI quality scores (no aggregate) with actionable recommendations.\n\nThis is the primary tool for design review — use it instead of calling\nindividual design tools separately.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_ids": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "Only review these elements. Defaults to all."
+    },
+    "include_responsive": {
+     "type": "boolean",
+     "description": "Also capture responsive snapshots at standard breakpoints.",
+     "default": false
+    },
+    "include_state_variations": {
+     "type": "boolean",
+     "description": "Capture hover/focus/active/disabled variations for interactive elements.",
+     "default": true
+    },
+    "quality_context": {
+     "type": "string",
+     "description": "Quality evaluation context (general, minimal, data-dense, mobile, accessibility, or a custom name from loaded style guide). Defaults to 'general'."
+    },
+    "include_quality_evaluation": {
+     "type": "boolean",
+     "description": "Run holistic quality evaluation and include score/findings.",
+     "default": true
+    }
+   },
+   "required": []
+  }
+ },
+ {
+  "name": "ui_audit_images",
+  "description": "Audit every image on the page: loaded, high-enough resolution, undistorted,\nlayout-safe, described, not oversized or heavy, lazy off-screen, not duplicated.\n\nDiscovers the page and evaluates vision-core's image assertions from the facts the\nSDK measured. They read no pixels; the route still attempts a capture and reports\nany `frameError`, which does not affect them. Returns the runner's outcomes verbatim:\npassed, failed, or unknown with a code. An unknown is not a pass, and an image whose\nfacts could not be read answers unknown on every check.\n\nPer image, a check that does not apply also answers unknown, with a detail saying so:\nlcp_image_prioritized on any other image, offscreen_image_lazy on one on screen, a\ndensity check on a vector. So the overall pass stays false in this mode; read each\noutcome. Thresholds are yours (the visual system's); one you omit answers unknown for\nits assertion.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "min_effective": {
+     "type": "number",
+     "description": "Fewest source pixels per device pixel an image may carry."
+    },
+    "max_aspect_delta": {
+     "type": "number",
+     "description": "Largest aspect-ratio difference a stretched image may show (0.05 = 5%)."
+    },
+    "max_effective": {
+     "type": "number",
+     "description": "Most source pixels per device pixel an image may carry."
+    },
+    "max_bytes": {
+     "type": "integer",
+     "description": "Largest encoded body size an image may have."
+    },
+    "per_image": {
+     "type": "boolean",
+     "description": "One outcome per image and check. False gives one page-wide outcome per check, plus one per image whose facts could not be read.",
+     "default": true
+    }
+   },
+   "required": []
+  }
+ },
+ {
+  "name": "sdk_design_evaluate",
+  "description": "Run holistic UI quality evaluation. Returns each enabled metric's 0-100 score,\nweight, findings and rawData keys across ux/density/spacing/color/typography/\nconsistency, plus the top issues with actionable recommendations. There is no\naggregate (no overall, UX or per-category score). These are values, not a\nverdict: judge the scores against the standard you are applying.\n\nContexts adjust what's measured and how strictly:\n- general: Balanced evaluation for most web apps\n- minimal: Emphasizes whitespace and simplicity\n- data-dense: Lenient on density, strict on alignment and consistency\n- mobile: Prioritizes touch targets and readability\n- accessibility: Focused on WCAG compliance (contrast, heading hierarchy, touch targets)\n\nUse this as the primary tool for assessing overall UI quality.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "context": {
+     "type": "string",
+     "enum": [
+      "general",
+      "minimal",
+      "data-dense",
+      "mobile",
+      "accessibility"
+     ],
+     "description": "Evaluation context. Defaults to 'general'."
+    },
+    "custom_context": {
+     "type": "object",
+     "description": "Custom context with metric weights/thresholds (overrides context)."
+    },
+    "element_ids": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "Only evaluate these elements. Defaults to all."
+    }
+   },
+   "required": []
+  }
+ },
+ {
+  "name": "sdk_design_diff",
+  "description": "Save a UI baseline or diff against a saved baseline for regression detection.\n\nTwo modes:\n1. save_baseline=true: Save current element state as baseline\n2. save_baseline=false (default): Diff current state against saved baseline\n\nReturns added/removed/modified elements and cumulative layout shift score.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "save_baseline": {
+     "type": "boolean",
+     "description": "If true, save current state as baseline instead of diffing.",
+     "default": false
+    },
+    "label": {
+     "type": "string",
+     "description": "Label for the baseline (only used when save_baseline=true)."
+    },
+    "element_ids": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "Only include these elements. Defaults to all."
+    }
+   },
+   "required": []
+  }
+ },
+ {
+  "name": "get_idle_status",
+  "description": "Get the current idle status of the connected app.\n\nReturns whether the app is idle (no pending network requests, DOM mutations,\nor loading indicators) along with a per-signal breakdown showing each signal's\nstate and how long it has been stable.\n\nAutomatically detects the connection mode: if an SDK app is connected, queries\nthe SDK app's idle state; otherwise queries the runner's own UI (control mode).\n\nUse this to check if the app has finished updating after an action (e.g.,\nclicking a button, navigating, or submitting a form) before taking a snapshot\nor making assertions. This is a non-blocking check — use wait_for_idle if you\nneed to block until the app settles.\n\nOptionally pass a specific signal name to query just that signal.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "signal": {
+     "type": "string",
+     "enum": [
+      "network",
+      "dom",
+      "loading-indicators"
+     ],
+     "description": "If provided, returns status for only this signal. Otherwise returns composite status with all signals."
+    }
+   },
+   "required": []
+  }
+ },
+ {
+  "name": "wait_for_idle",
+  "description": "Block until the app is idle (all activity signals are stable).\n\nWaits for network requests to complete, DOM mutations to stop, and loading\nindicators to disappear. Returns once ALL signals have been simultaneously\nidle for min_stable_ms.\n\nAutomatically detects the connection mode: if an SDK app is connected, waits\nfor the SDK app to become idle; otherwise waits for the runner's own UI.\n\nUse this after triggering an action (click, navigation, form submit) to\nensure the app has fully settled before inspecting the UI. This is the\nrecommended way to handle async UI updates — prefer this over arbitrary\ndelays.\n\nYou can exclude specific signals if they are not relevant (e.g., exclude\n'network' if the app uses long-polling or WebSockets that never fully idle).\n\nReturns the final idle status on success, or an error if the timeout is\nreached before the app becomes idle.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "timeout": {
+     "type": "number",
+     "description": "Max time to wait in milliseconds. Defaults to 30000 (30 seconds).",
+     "default": 30000
+    },
+    "min_stable_ms": {
+     "type": "number",
+     "description": "How long all signals must remain idle before the app is considered stable, in milliseconds. Defaults to 500.",
+     "default": 500
+    },
+    "exclude": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "enum": [
+       "network",
+       "dom",
+       "loading-indicators"
+      ]
+     },
+     "description": "Signal names to ignore when determining idle state. Useful when a signal never settles (e.g., long-polling)."
+    }
+   },
+   "required": []
+  }
+ },
+ {
+  "name": "wait_for_signal",
+  "description": "Block until a specific idle signal is stable.\n\nUnlike wait_for_idle which waits for ALL signals, this waits for just one:\n- 'network': All fetch/XHR requests have completed\n- 'dom': No DOM mutations for min_stable_ms\n- 'loading-indicators': No visible spinners, progress bars, or skeleton screens\n\nAutomatically detects the connection mode: if an SDK app is connected, waits\non the SDK app; otherwise waits on the runner's own UI.\n\nUse this when you only care about a specific type of activity. For example,\nwait for 'network' after an API call, or wait for 'dom' after a client-side\nstate update.\n\nReturns the signal's status on success, or an error if the timeout is reached.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "signal": {
+     "type": "string",
+     "enum": [
+      "network",
+      "dom",
+      "loading-indicators"
+     ],
+     "description": "The signal to wait for."
+    },
+    "timeout": {
+     "type": "number",
+     "description": "Max time to wait in milliseconds. Defaults to 30000 (30 seconds).",
+     "default": 30000
+    },
+    "min_stable_ms": {
+     "type": "number",
+     "description": "How long the signal must remain idle before considered stable, in milliseconds. Defaults to 500.",
+     "default": 500
+    }
+   },
+   "required": [
+    "signal"
+   ]
+  }
+ },
+ {
+  "name": "wait_for_targets",
+  "description": "Wait for specific targets (signals or CSS selectors) to become idle.\n\nAccepts an array of targets, where each target is either:\n- A signal name string: 'network', 'dom', or 'loading-indicators'\n- An indicator object: {\"indicator\": \".my-spinner\"} — waits for the CSS\n  selector to become hidden/removed\n\nAutomatically detects the connection mode: if an SDK app is connected, waits\non the SDK app; otherwise waits on the runner's own UI.\n\nThis is useful when you know exactly what to wait for. For example, wait\nfor a specific loading spinner to disappear, or wait for both network and\na custom loading indicator simultaneously.\n\nReturns when ALL specified targets are idle, or an error if the timeout is\nreached.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "targets": {
+     "type": "array",
+     "items": {
+      "oneOf": [
+       {
+        "type": "string",
+        "enum": [
+         "network",
+         "dom",
+         "loading-indicators"
+        ]
+       },
+       {
+        "type": "object",
+        "properties": {
+         "indicator": {
+          "type": "string",
+          "description": "CSS selector of a loading indicator to watch (e.g., '.spinner', '#loading')."
+         }
+        },
+        "required": [
+         "indicator"
+        ]
+       }
+      ]
+     },
+     "description": "Array of targets to wait for. Each target is either a signal name string or an object with an 'indicator' CSS selector."
+    },
+    "timeout": {
+     "type": "number",
+     "description": "Max time to wait in milliseconds. Defaults to 30000 (30 seconds).",
+     "default": 30000
+    },
+    "min_stable_ms": {
+     "type": "number",
+     "description": "How long targets must remain idle before considered stable, in milliseconds. Defaults to 500.",
+     "default": 500
+    }
+   },
+   "required": [
+    "targets"
+   ]
+  }
+ },
+ {
+  "name": "diagnose_stuck_screen",
+  "description": "Diagnose whether the connected app is stuck on a loading screen.\n\nObserves the app for a short window (default 3s) and checks:\n- Are loading indicators (spinners, skeletons, progress bars) visible?\n- Is the DOM changing (new content being rendered)?\n- Are network requests completing or hanging?\n\nReturns a verdict:\n- 'stuck': Loading indicators are visible but nothing is changing — the app\n  is frozen on a loading screen.\n- 'loading': Loading indicators are visible and the DOM is actively changing —\n  normal loading in progress.\n- 'idle': No loading indicators detected — the app is in a resting state.\n- 'unknown': Ambiguous signals.\n\nIncludes detailed evidence (what indicators were found, DOM mutation count,\npending network requests) and suggestions for recovery.\n\nDiagnoses the connected SDK app (POST /ui-bridge/sdk/diagnose-stuck). The\nrunner deleted its own-UI diagnosis route, so with no SDK app connected this\nreturns an error naming the capture-and-diff alternative.\n\nUse this when:\n- The app seems to be taking too long to load\n- You suspect the app may be stuck after an action\n- You want to verify the app has fully loaded before proceeding",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "observation_window_ms": {
+     "type": "number",
+     "description": "How long to observe in milliseconds. Longer = more confident. Default: 3000 (3 seconds).",
+     "default": 3000
+    },
+    "dom_mutation_threshold": {
+     "type": "number",
+     "description": "Minimum DOM mutations to consider the page 'changing'. Fewer than this = static. Default: 3.",
+     "default": 3
+    }
+   },
+   "required": []
+  }
+ },
+ {
+  "name": "sdk_network_requests",
+  "description": "List recent network requests from the connected SDK app.\n\nShows API calls made by the app with their status, response codes, and timing.\nUse this to debug API issues, verify that the correct endpoints are being called,\nor check for failed requests after an action.\n\nSupports filtering by status (in-flight, completed, failed, cancelled),\nHTTP method, URL substring, and failures-only mode.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "status": {
+     "type": "string",
+     "description": "Filter by status: in-flight, completed, failed, cancelled."
+    },
+    "method": {
+     "type": "string",
+     "description": "Filter by HTTP method (GET, POST, etc.)."
+    },
+    "url_pattern": {
+     "type": "string",
+     "description": "Filter by URL substring match."
+    },
+    "failures_only": {
+     "type": "boolean",
+     "description": "Only show failed requests (4xx/5xx/network errors).",
+     "default": false
+    },
+    "limit": {
+     "type": "integer",
+     "description": "Max number of results.",
+     "default": 50
+    }
+   },
+   "required": []
+  }
+ },
+ {
+  "name": "ui_network_requests",
+  "description": "List recent network requests from the runner's own UI (Control mode).\n\nSame as sdk_network_requests but for the runner's React frontend.\nShows API calls with status, response codes, and timing.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "status": {
+     "type": "string",
+     "description": "Filter by status: in-flight, completed, failed, cancelled."
+    },
+    "method": {
+     "type": "string",
+     "description": "Filter by HTTP method (GET, POST, etc.)."
+    },
+    "url_pattern": {
+     "type": "string",
+     "description": "Filter by URL substring match."
+    },
+    "failures_only": {
+     "type": "boolean",
+     "description": "Only show failed requests (4xx/5xx/network errors).",
+     "default": false
+    },
+    "limit": {
+     "type": "integer",
+     "description": "Max number of results.",
+     "default": 50
+    }
+   },
+   "required": []
+  }
+ },
+ {
+  "name": "sdk_network_requests_in_flight",
+  "description": "Show currently in-flight network requests in the connected SDK app.\n\nReturns only requests that are currently pending (not yet completed).\nUseful for seeing what API calls are still waiting for a response.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  }
+ },
+ {
+  "name": "ui_network_requests_in_flight",
+  "description": "Show currently in-flight network requests in the runner's own UI (Control mode).\n\nSame as sdk_network_requests_in_flight but for the runner's React frontend.\nReturns only requests that are currently pending.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  }
+ },
+ {
+  "name": "sdk_wait_for_network_request",
+  "description": "Wait for a network request matching the given criteria to complete in the SDK app.\n\nUseful after clicking a button to wait for the resulting API call to finish.\nYou can match by URL substring and/or HTTP method. Returns the matched request\ndetails once it completes, or an error if the timeout is reached.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "url_pattern": {
+     "type": "string",
+     "description": "URL substring to match."
+    },
+    "method": {
+     "type": "string",
+     "description": "HTTP method to match."
+    },
+    "timeout": {
+     "type": "integer",
+     "description": "Timeout in milliseconds.",
+     "default": 30000
+    }
+   },
+   "required": []
+  }
+ },
+ {
+  "name": "ui_wait_for_network_request",
+  "description": "Wait for a network request matching the given criteria to complete in the runner's own UI.\n\nSame as sdk_wait_for_network_request but for the runner's React frontend (Control mode).\nReturns the matched request details once it completes, or an error on timeout.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "url_pattern": {
+     "type": "string",
+     "description": "URL substring to match."
+    },
+    "method": {
+     "type": "string",
+     "description": "HTTP method to match."
+    },
+    "timeout": {
+     "type": "integer",
+     "description": "Timeout in milliseconds.",
+     "default": 30000
+    }
+   },
+   "required": []
+  }
+ },
+ {
+  "name": "sdk_save_bookmark",
+  "description": "Save a snapshot bookmark for later diffing. Captures current UI state.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "name": {
+     "type": "string",
+     "description": "Bookmark name (unique identifier)"
+    }
+   },
+   "required": [
+    "name"
+   ]
+  }
+ },
+ {
+  "name": "sdk_list_bookmarks",
+  "description": "List all saved snapshot bookmarks.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  }
+ },
+ {
+  "name": "sdk_delete_bookmark",
+  "description": "Delete a saved bookmark.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "name": {
+     "type": "string",
+     "description": "Bookmark name to delete"
+    }
+   },
+   "required": [
+    "name"
+   ]
+  }
+ },
+ {
+  "name": "sdk_diff_from_bookmark",
+  "description": "Compare current UI state against a saved bookmark. Returns appeared, disappeared, and modified elements.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "name": {
+     "type": "string",
+     "description": "Bookmark name to diff against"
+    }
+   },
+   "required": [
+    "name"
+   ]
+  }
+ },
+ {
+  "name": "sdk_execute_with_diff",
+  "description": "Execute an element action and capture what changed in the UI. Returns before/after diff with categorization, plus the interaction timeline (action -> events -> settled, with a summary whose every value is measured, absent or UNKNOWN).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "Element ID (or @ref) to interact with"
+    },
+    "action": {
+     "type": "string",
+     "description": "Action: click, type, focus, etc."
+    },
+    "value": {
+     "type": "string",
+     "description": "Value for type/setValue/select or a registered custom action (sent as elementAction.params.text for type, params.value otherwise); refused on built-in actions that read no value"
+    },
+    "position": {
+     "type": "object",
+     "properties": {
+      "x": {
+       "type": "number"
+      },
+      "y": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "x",
+      "y"
+     ],
+     "additionalProperties": false,
+     "description": "The point on the element to act at, in CSS px from the element's border-box top-left corner: x to the right, y down. Element-relative, not viewport or screenshot coordinates. Omit it to aim at the element's centre. Sent unchanged as params.position. Read by click, hoverClick, doubleClick, rightClick, middleClick and hover. Refused on every other built-in action (scroll's own params.position is a scroll target, which this argument never sets). Passed through to a registered custom action. middleClick and rightClick already honour it on today's SDK; for the other built-ins: Honoured from the ui-bridge SDK release with positioned primary clicks (planned as 0.78.0); an older SDK accepts it without refusing and may not act on it, so the reply names what was sent, not where it landed."
+    },
+    "click_count": {
+     "type": "integer",
+     "minimum": 1,
+     "description": "How many clicks to send at the point, each a press, a release and a click, with the clicks' detail counting 1..n; a dblclick follows the second click, as a browser sends it. Default 1. Sent as params.clickCount. click with click_count 2 sends the same events as the double-click action. Read by click and hoverClick (doubleClick always sends 2). Refused on every other built-in. Honoured from the ui-bridge SDK release with positioned primary clicks (planned as 0.78.0); an older SDK accepts it without refusing and may not act on it, so the reply names what was sent, not where it landed."
+    },
+    "hold_duration": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "Milliseconds each press is held before its release. Default 0 (no hold). Sent as params.holdDuration. Read by click, hoverClick and doubleClick. Refused on every other built-in. Honoured from the ui-bridge SDK release with positioned primary clicks (planned as 0.78.0); an older SDK accepts it without refusing and may not act on it, so the reply names what was sent, not where it landed."
+    },
+    "settle_timeout": {
+     "type": "integer",
+     "description": "Max ms to wait for UI to settle (default: 3000)"
+    },
+    "categorize": {
+     "type": "boolean",
+     "description": "Whether to categorize the diff (default: true)"
+    },
+    "summary_budget": {
+     "type": "integer",
+     "description": "Max chars for budget summary (default: 300)"
+    },
+    "timeline": {
+     "type": "boolean",
+     "description": "Record the interaction timeline (default: true). false opts out: the UI settles through the idle detector alone and no timeline is returned."
+    },
+    "timeline_interval": {
+     "type": "integer",
+     "description": "Timeline polling interval while settling, ms (SDK default: 100)"
+    },
+    "expect_states": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "Declared UI state ids the action is expected to enter. Each is answered in the timeline summary: enteredAtMs, notEnteredWithinMs, activeThroughoutWithinMs, or UNKNOWN. Requires within_ms and a recorded timeline."
+    },
+    "within_ms": {
+     "type": "integer",
+     "description": "The window (ms from action start) an expected state must be entered within. Your threshold; the SDK applies none."
+    }
+   },
+   "required": [
+    "element_id",
+    "action"
+   ]
+  }
+ },
+ {
+  "name": "sdk_wait_for_change",
+  "description": "Wait until the SDK app's UI changes in the way predicate_type names.\n\nReturns what changed, or an error if the timeout passes first.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "predicate_type": {
+     "type": "string",
+     "enum": [
+      "anyChange",
+      "elementAppeared",
+      "elementDisappeared",
+      "elementChanged",
+      "countChanged"
+     ],
+     "description": "What ends the wait. anyChange: any significant change (an element appeared or disappeared, a significant property changed, or the URL or page text changed). elementAppeared / elementDisappeared: the element_id element appeared or disappeared. elementChanged: element_id's property changed. countChanged: at least min_count elements appeared."
+    },
+    "element_id": {
+     "type": "string",
+     "description": "Element ID or ref; required by elementAppeared, elementDisappeared and elementChanged. For elementAppeared and elementDisappeared it also matches a description substring."
+    },
+    "property": {
+     "type": "string",
+     "description": "Property to watch; required by elementChanged"
+    },
+    "min_count": {
+     "type": "integer",
+     "minimum": 1,
+     "description": "countChanged: how many elements must appear (default: 1)"
+    },
+    "timeout": {
+     "type": "integer",
+     "description": "Max ms to wait (default: 5000)"
+    },
+    "poll_interval": {
+     "type": "integer",
+     "description": "Poll interval in ms (default: 200)"
+    }
+   },
+   "required": [
+    "predicate_type"
+   ]
+  }
+ },
+ {
+  "name": "sdk_scoped_diff",
+  "description": "Get a diff scoped to a CSS selector region. Optionally diff from a bookmark.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "scope": {
+     "type": "string",
+     "description": "CSS selector to scope the diff to"
+    },
+    "from_bookmark": {
+     "type": "string",
+     "description": "Bookmark name to diff against (optional)"
+    }
+   },
+   "required": [
+    "scope"
+   ]
+  }
+ },
+ {
+  "name": "sdk_get_bookmark",
+  "description": "Get a specific bookmark's snapshot data by name.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "name": {
+     "type": "string",
+     "description": "Bookmark name to retrieve"
+    }
+   },
+   "required": [
+    "name"
+   ]
+  }
+ },
+ {
+  "name": "sdk_categorize_last_diff",
+  "description": "Categorize the last computed diff. Returns category (no-op, navigation, content-update, data-refresh, error, modal-dialog, form-validation, state-toggle, loading) and confidence.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  }
+ },
+ {
+  "name": "sdk_summarize_diff",
+  "description": "Get a budget-aware text summary of UI changes. Summarizes appeared/disappeared/modified elements within a character budget.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "budget": {
+     "type": "integer",
+     "description": "Max characters for summary (default: 300)"
+    },
+    "from_bookmark": {
+     "type": "string",
+     "description": "Compare against this bookmark (optional)"
+    },
+    "include_category": {
+     "type": "boolean",
+     "description": "Include change category header (default: true)"
+    }
+   }
+  }
+ },
+ {
+  "name": "sdk_structured_changes",
+  "description": "Analyze table and list changes between snapshots. Detects added/removed rows and list items.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "from_bookmark": {
+     "type": "string",
+     "description": "Compare against this bookmark (optional)"
+    }
+   }
+  }
+ },
+ {
+  "name": "sdk_change_buffer_enable",
+  "description": "Enable change buffering. All diffs are accumulated until drained.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  }
+ },
+ {
+  "name": "sdk_change_buffer_disable",
+  "description": "Disable change buffering.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  }
+ },
+ {
+  "name": "sdk_change_buffer_drain",
+  "description": "Drain the change buffer, returning all accumulated changes since last drain.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  }
+ },
+ {
+  "name": "sdk_change_buffer_size",
+  "description": "Get the current change buffer size and enabled status.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  }
+ },
+ {
+  "name": "ui_save_bookmark",
+  "description": "Save a snapshot bookmark for later diffing in the runner's own UI (Control mode).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "name": {
+     "type": "string",
+     "description": "Bookmark name (unique identifier)"
+    }
+   },
+   "required": [
+    "name"
+   ]
+  }
+ },
+ {
+  "name": "ui_list_bookmarks",
+  "description": "List all saved snapshot bookmarks in the runner's own UI (Control mode).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  }
+ },
+ {
+  "name": "ui_delete_bookmark",
+  "description": "Delete a saved bookmark in the runner's own UI (Control mode).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "name": {
+     "type": "string",
+     "description": "Bookmark name to delete"
+    }
+   },
+   "required": [
+    "name"
+   ]
+  }
+ },
+ {
+  "name": "ui_diff_from_bookmark",
+  "description": "Compare current runner UI state against a saved bookmark (Control mode). Returns appeared, disappeared, and modified elements.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "name": {
+     "type": "string",
+     "description": "Bookmark name to diff against"
+    }
+   },
+   "required": [
+    "name"
+   ]
+  }
+ },
+ {
+  "name": "ui_execute_with_diff",
+  "description": "Execute an element action in the runner's own UI and capture what changed (Control mode). Returns before/after diff with categorization, plus the interaction timeline (action -> events -> settled, with a summary whose every value is measured, absent or UNKNOWN).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "description": "Element ID (or @ref) to interact with"
+    },
+    "action": {
+     "type": "string",
+     "description": "Action: click, type, focus, etc."
+    },
+    "value": {
+     "type": "string",
+     "description": "Value for type/setValue/select or a registered custom action (sent as elementAction.params.text for type, params.value otherwise); refused on built-in actions that read no value"
+    },
+    "position": {
+     "type": "object",
+     "properties": {
+      "x": {
+       "type": "number"
+      },
+      "y": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "x",
+      "y"
+     ],
+     "additionalProperties": false,
+     "description": "The point on the element to act at, in CSS px from the element's border-box top-left corner: x to the right, y down. Element-relative, not viewport or screenshot coordinates. Omit it to aim at the element's centre. Sent unchanged as params.position. Read by click, hoverClick, doubleClick, rightClick, middleClick and hover. Refused on every other built-in action (scroll's own params.position is a scroll target, which this argument never sets). Passed through to a registered custom action. middleClick and rightClick already honour it on today's SDK; for the other built-ins: Honoured from the ui-bridge SDK release with positioned primary clicks (planned as 0.78.0); an older SDK accepts it without refusing and may not act on it, so the reply names what was sent, not where it landed."
+    },
+    "click_count": {
+     "type": "integer",
+     "minimum": 1,
+     "description": "How many clicks to send at the point, each a press, a release and a click, with the clicks' detail counting 1..n; a dblclick follows the second click, as a browser sends it. Default 1. Sent as params.clickCount. click with click_count 2 sends the same events as the double-click action. Read by click and hoverClick (doubleClick always sends 2). Refused on every other built-in. Honoured from the ui-bridge SDK release with positioned primary clicks (planned as 0.78.0); an older SDK accepts it without refusing and may not act on it, so the reply names what was sent, not where it landed."
+    },
+    "hold_duration": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "Milliseconds each press is held before its release. Default 0 (no hold). Sent as params.holdDuration. Read by click, hoverClick and doubleClick. Refused on every other built-in. Honoured from the ui-bridge SDK release with positioned primary clicks (planned as 0.78.0); an older SDK accepts it without refusing and may not act on it, so the reply names what was sent, not where it landed."
+    },
+    "settle_timeout": {
+     "type": "integer",
+     "description": "Max ms to wait for UI to settle (default: 3000)"
+    },
+    "categorize": {
+     "type": "boolean",
+     "description": "Whether to categorize the diff (default: true)"
+    },
+    "summary_budget": {
+     "type": "integer",
+     "description": "Max chars for budget summary (default: 300)"
+    },
+    "timeline": {
+     "type": "boolean",
+     "description": "Record the interaction timeline (default: true). false opts out: the UI settles through the idle detector alone and no timeline is returned."
+    },
+    "timeline_interval": {
+     "type": "integer",
+     "description": "Timeline polling interval while settling, ms (SDK default: 100)"
+    },
+    "expect_states": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "Declared UI state ids the action is expected to enter. Each is answered in the timeline summary: enteredAtMs, notEnteredWithinMs, activeThroughoutWithinMs, or UNKNOWN. Requires within_ms and a recorded timeline."
+    },
+    "within_ms": {
+     "type": "integer",
+     "description": "The window (ms from action start) an expected state must be entered within. Your threshold; the SDK applies none."
+    }
+   },
+   "required": [
+    "element_id",
+    "action"
+   ]
+  }
+ },
+ {
+  "name": "ui_wait_for_change",
+  "description": "Wait until the runner's own UI changes in the way predicate_type names (Control mode).\n\nReturns what changed, or an error if the timeout passes first.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "predicate_type": {
+     "type": "string",
+     "enum": [
+      "anyChange",
+      "elementAppeared",
+      "elementDisappeared",
+      "elementChanged",
+      "countChanged"
+     ],
+     "description": "What ends the wait. anyChange: any significant change (an element appeared or disappeared, a significant property changed, or the URL or page text changed). elementAppeared / elementDisappeared: the element_id element appeared or disappeared. elementChanged: element_id's property changed. countChanged: at least min_count elements appeared."
+    },
+    "element_id": {
+     "type": "string",
+     "description": "Element ID or ref; required by elementAppeared, elementDisappeared and elementChanged. For elementAppeared and elementDisappeared it also matches a description substring."
+    },
+    "property": {
+     "type": "string",
+     "description": "Property to watch; required by elementChanged"
+    },
+    "min_count": {
+     "type": "integer",
+     "minimum": 1,
+     "description": "countChanged: how many elements must appear (default: 1)"
+    },
+    "timeout": {
+     "type": "integer",
+     "description": "Max ms to wait (default: 5000)"
+    },
+    "poll_interval": {
+     "type": "integer",
+     "description": "Poll interval in ms (default: 200)"
+    }
+   },
+   "required": [
+    "predicate_type"
+   ]
+  }
+ },
+ {
+  "name": "ui_scoped_diff",
+  "description": "Get a diff scoped to a CSS selector region in the runner's own UI (Control mode).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "scope": {
+     "type": "string",
+     "description": "CSS selector to scope the diff to"
+    },
+    "from_bookmark": {
+     "type": "string",
+     "description": "Bookmark name to diff against (optional)"
+    }
+   },
+   "required": [
+    "scope"
+   ]
+  }
+ },
+ {
+  "name": "ui_get_bookmark",
+  "description": "Get a specific bookmark's snapshot data by name in the runner's own UI (Control mode).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "name": {
+     "type": "string",
+     "description": "Bookmark name to retrieve"
+    }
+   },
+   "required": [
+    "name"
+   ]
+  }
+ },
+ {
+  "name": "ui_categorize_last_diff",
+  "description": "Categorize the last computed diff in the runner's own UI (Control mode). Returns category and confidence.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  }
+ },
+ {
+  "name": "ui_summarize_diff",
+  "description": "Get a budget-aware text summary of runner UI changes (Control mode).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "budget": {
+     "type": "integer",
+     "description": "Max characters for summary (default: 300)"
+    },
+    "from_bookmark": {
+     "type": "string",
+     "description": "Compare against this bookmark (optional)"
+    },
+    "include_category": {
+     "type": "boolean",
+     "description": "Include change category header (default: true)"
+    }
+   }
+  }
+ },
+ {
+  "name": "ui_structured_changes",
+  "description": "Analyze table and list changes in the runner's own UI (Control mode).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "from_bookmark": {
+     "type": "string",
+     "description": "Compare against this bookmark (optional)"
+    }
+   }
+  }
+ },
+ {
+  "name": "ui_change_buffer_enable",
+  "description": "Enable change buffering in the runner's own UI (Control mode).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  }
+ },
+ {
+  "name": "ui_change_buffer_disable",
+  "description": "Disable change buffering in the runner's own UI (Control mode).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  }
+ },
+ {
+  "name": "ui_change_buffer_drain",
+  "description": "Drain the change buffer in the runner's own UI (Control mode).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  }
+ },
+ {
+  "name": "ui_change_buffer_size",
+  "description": "Get the change buffer size and enabled status in the runner's own UI (Control mode).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  }
+ },
+ {
+  "name": "ui_undo_state",
+  "description": "Get undo/redo availability and state in the runner's own UI (Control mode). Shows whether undo/redo is available, what it would reverse, stack depth, and detection sources.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  }
+ },
+ {
+  "name": "ui_undo",
+  "description": "Execute undo in the runner's own UI (Control mode). Uses the app's undo handler if available, otherwise dispatches Ctrl+Z.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  }
+ },
+ {
+  "name": "ui_redo",
+  "description": "Execute redo in the runner's own UI (Control mode). Uses the app's redo handler if available, otherwise dispatches Ctrl+Shift+Z.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  }
+ },
+ {
+  "name": "sdk_undo_state",
+  "description": "Get undo/redo availability and state from the connected SDK app. Shows whether undo/redo is available, what it would reverse, stack depth, and detection sources.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  }
+ },
+ {
+  "name": "sdk_undo",
+  "description": "Execute undo in the connected SDK app. Uses the app's undo handler if available, otherwise dispatches Ctrl+Z.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  }
+ },
+ {
+  "name": "sdk_redo",
+  "description": "Execute redo in the connected SDK app. Uses the app's redo handler if available, otherwise dispatches Ctrl+Shift+Z.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  }
+ },
+ {
+  "name": "ui_query_selector",
+  "description": "Query DOM elements by CSS selector.\n\nReturns matched elements with tagName, textContent, id, className, visible, and rect.\nOptionally perform an action (e.g., \"click\") on a matched element by index.\n\nUse this to inspect elements by CSS class or to find elements that aren't\nregistered with the UI Bridge.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "selector": {
+     "type": "string",
+     "description": "CSS selector to query (e.g., 'input.bg-bg-tertiary', '#my-id')"
+    },
+    "action": {
+     "type": "string",
+     "enum": [
+      "click"
+     ],
+     "description": "Optional action to perform on the matched element at index"
+    },
+    "index": {
+     "type": "integer",
+     "description": "Index of matched element to target (0-based). Required if action is specified."
+    }
+   },
+   "required": [
+    "selector"
+   ]
+  }
+ },
+ {
+  "name": "ui_page_evaluate",
+  "description": "Evaluate a safe JavaScript expression in the runner's webview.\n\nOnly property access expressions are allowed (validated by regex on the frontend).\nUse this for reading CSS computed styles, custom properties, or element state.\n\nExamples:\n- getComputedStyle(document.documentElement).getPropertyValue('--my-custom-prop')\n- document.querySelector('input').value\n- window.innerWidth",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "expression": {
+     "type": "string",
+     "description": "JavaScript expression to evaluate (property access only)"
+    }
+   },
+   "required": [
+    "expression"
+   ]
+  }
+ },
+ {
+  "name": "journey_health",
+  "description": "Whether the app's journey ledger is being written (writing / schema_absent / write_failing), the schema probe, and this runner process's ledger counters. Read this before trusting any journey answer: a ledger that is not writing describes a stale graph.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "app_id": {
+     "type": "string",
+     "description": "The registered app id (as in /apps), e.g. 'qontinui-web'."
+    }
+   },
+   "required": [
+    "app_id"
+   ]
+  }
+ },
+ {
+  "name": "journey_graph",
+  "description": "The observed graph: each node key (the `from` / `to` / `node` the other journey tools take) with what is left open at it, each aggregated edge with an observed destination, whatever its trigger or outcome, and the rows left out. A node with a valid open frontier row is listed whatever the filter. Start here when you have no node key.\n\nAnswers from the runner's journey ledger: the configurations users and agents\nwere OBSERVED in, and the navigation edges between them. The output's FIRST\nline is COVERAGE (ledger state, edges/nodes observed, open frontier, what was\nleft unmeasured, the filter applied); the second is ANSWER, one of:\n- MEASURED: a positive answer (DEGRADED when parts of the graph are unmeasured);\n- ABSENT: a SETTLED negative - every part searched was fully explored;\n- UNKNOWN (<code>): the negative could NOT be settled (open frontier, a node\n  never observed, a ledger not being written, an empty ledger). UNKNOWN is never\n  a negative; the frontier entries and departures that would settle it follow.\nNo thresholds and no verdicts.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "app_id": {
+     "type": "string",
+     "description": "The registered app id (as in /apps), e.g. 'qontinui-web'."
+    },
+    "since": {
+     "type": "string",
+     "description": "RFC 3339 lower bound on observedAt (e.g. 2026-10-01T00:00:00Z)."
+    },
+    "app_version": {
+     "type": "string",
+     "description": "Only edges observed on this app version."
+    },
+    "run_kind": {
+     "type": "string",
+     "enum": [
+      "agent_action",
+      "explorer",
+      "passive_session"
+     ],
+     "description": "Only edges of this run kind."
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "description": "Most items listed per section (default 50); the counts are always complete."
+    }
+   },
+   "required": [
+    "app_id"
+   ]
+  }
+ },
+ {
+  "name": "journey_reachable_from",
+  "description": "Every observed node reachable from `from` over affordance navigations that changed the page, with its step count.\n\nAnswers from the runner's journey ledger: the configurations users and agents\nwere OBSERVED in, and the navigation edges between them. The output's FIRST\nline is COVERAGE (ledger state, edges/nodes observed, open frontier, what was\nleft unmeasured, the filter applied); the second is ANSWER, one of:\n- MEASURED: a positive answer (DEGRADED when parts of the graph are unmeasured);\n- ABSENT: a SETTLED negative - every part searched was fully explored;\n- UNKNOWN (<code>): the negative could NOT be settled (open frontier, a node\n  never observed, a ledger not being written, an empty ledger). UNKNOWN is never\n  a negative; the frontier entries and departures that would settle it follow.\nNo thresholds and no verdicts.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "app_id": {
+     "type": "string",
+     "description": "The registered app id (as in /apps), e.g. 'qontinui-web'."
+    },
+    "from": {
+     "type": "string",
+     "description": "A JourneyNode key (journey_graph lists the observed ones)."
+    },
+    "since": {
+     "type": "string",
+     "description": "RFC 3339 lower bound on observedAt (e.g. 2026-10-01T00:00:00Z)."
+    },
+    "app_version": {
+     "type": "string",
+     "description": "Only edges observed on this app version."
+    },
+    "run_kind": {
+     "type": "string",
+     "enum": [
+      "agent_action",
+      "explorer",
+      "passive_session"
+     ],
+     "description": "Only edges of this run kind."
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "description": "Most items listed per section (default 50); the counts are always complete."
+    }
+   },
+   "required": [
+    "app_id",
+    "from"
+   ]
+  }
+ },
+ {
+  "name": "journey_steps_to",
+  "description": "The shortest observed path (hop count and edges) from `from` to `to`. ABSENT means NOT_REACHABLE (settled); UNKNOWN means it could not be settled - never read UNKNOWN as unreachable.\n\nAnswers from the runner's journey ledger: the configurations users and agents\nwere OBSERVED in, and the navigation edges between them. The output's FIRST\nline is COVERAGE (ledger state, edges/nodes observed, open frontier, what was\nleft unmeasured, the filter applied); the second is ANSWER, one of:\n- MEASURED: a positive answer (DEGRADED when parts of the graph are unmeasured);\n- ABSENT: a SETTLED negative - every part searched was fully explored;\n- UNKNOWN (<code>): the negative could NOT be settled (open frontier, a node\n  never observed, a ledger not being written, an empty ledger). UNKNOWN is never\n  a negative; the frontier entries and departures that would settle it follow.\nNo thresholds and no verdicts.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "app_id": {
+     "type": "string",
+     "description": "The registered app id (as in /apps), e.g. 'qontinui-web'."
+    },
+    "from": {
+     "type": "string",
+     "description": "A JourneyNode key (journey_graph lists the observed ones)."
+    },
+    "to": {
+     "type": "string",
+     "description": "A JourneyNode key (journey_graph lists the observed ones)."
+    },
+    "since": {
+     "type": "string",
+     "description": "RFC 3339 lower bound on observedAt (e.g. 2026-10-01T00:00:00Z)."
+    },
+    "app_version": {
+     "type": "string",
+     "description": "Only edges observed on this app version."
+    },
+    "run_kind": {
+     "type": "string",
+     "enum": [
+      "agent_action",
+      "explorer",
+      "passive_session"
+     ],
+     "description": "Only edges of this run kind."
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "description": "Most items listed per section (default 50); the counts are always complete."
+    }
+   },
+   "required": [
+    "app_id",
+    "from",
+    "to"
+   ]
+  }
+ },
+ {
+  "name": "journey_dead_ends",
+  "description": "Observed nodes a user cannot leave by an affordance (settled dead ends, with back_only true/false/UNKNOWN), listed separately from unexplored or unsettled nodes, which are NOT dead ends.\n\nAnswers from the runner's journey ledger: the configurations users and agents\nwere OBSERVED in, and the navigation edges between them. The output's FIRST\nline is COVERAGE (ledger state, edges/nodes observed, open frontier, what was\nleft unmeasured, the filter applied); the second is ANSWER, one of:\n- MEASURED: a positive answer (DEGRADED when parts of the graph are unmeasured);\n- ABSENT: a SETTLED negative - every part searched was fully explored;\n- UNKNOWN (<code>): the negative could NOT be settled (open frontier, a node\n  never observed, a ledger not being written, an empty ledger). UNKNOWN is never\n  a negative; the frontier entries and departures that would settle it follow.\nNo thresholds and no verdicts.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "app_id": {
+     "type": "string",
+     "description": "The registered app id (as in /apps), e.g. 'qontinui-web'."
+    },
+    "since": {
+     "type": "string",
+     "description": "RFC 3339 lower bound on observedAt (e.g. 2026-10-01T00:00:00Z)."
+    },
+    "app_version": {
+     "type": "string",
+     "description": "Only edges observed on this app version."
+    },
+    "run_kind": {
+     "type": "string",
+     "enum": [
+      "agent_action",
+      "explorer",
+      "passive_session"
+     ],
+     "description": "Only edges of this run kind."
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "description": "Most items listed per section (default 50); the counts are always complete."
+    }
+   },
+   "required": [
+    "app_id"
+   ]
+  }
+ },
+ {
+  "name": "journey_requires_prior_knowledge",
+  "description": "Observed nodes reached ONLY by URL (initial/push/replace/hash), never by an affordance or back from another node - pages a user must already know the address of.\n\nAnswers from the runner's journey ledger: the configurations users and agents\nwere OBSERVED in, and the navigation edges between them. The output's FIRST\nline is COVERAGE (ledger state, edges/nodes observed, open frontier, what was\nleft unmeasured, the filter applied); the second is ANSWER, one of:\n- MEASURED: a positive answer (DEGRADED when parts of the graph are unmeasured);\n- ABSENT: a SETTLED negative - every part searched was fully explored;\n- UNKNOWN (<code>): the negative could NOT be settled (open frontier, a node\n  never observed, a ledger not being written, an empty ledger). UNKNOWN is never\n  a negative; the frontier entries and departures that would settle it follow.\nNo thresholds and no verdicts.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "app_id": {
+     "type": "string",
+     "description": "The registered app id (as in /apps), e.g. 'qontinui-web'."
+    },
+    "since": {
+     "type": "string",
+     "description": "RFC 3339 lower bound on observedAt (e.g. 2026-10-01T00:00:00Z)."
+    },
+    "app_version": {
+     "type": "string",
+     "description": "Only edges observed on this app version."
+    },
+    "run_kind": {
+     "type": "string",
+     "enum": [
+      "agent_action",
+      "explorer",
+      "passive_session"
+     ],
+     "description": "Only edges of this run kind."
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "description": "Most items listed per section (default 50); the counts are always complete."
+    }
+   },
+   "required": [
+    "app_id"
+   ]
+  }
+ },
+ {
+  "name": "journey_frontier",
+  "description": "The open frontier: affordances seen and never activated, per node (or at one `node`), with why each is still open.\n\nAnswers from the runner's journey ledger: the configurations users and agents\nwere OBSERVED in, and the navigation edges between them. The output's FIRST\nline is COVERAGE (ledger state, edges/nodes observed, open frontier, what was\nleft unmeasured, the filter applied); the second is ANSWER, one of:\n- MEASURED: a positive answer (DEGRADED when parts of the graph are unmeasured);\n- ABSENT: a SETTLED negative - every part searched was fully explored;\n- UNKNOWN (<code>): the negative could NOT be settled (open frontier, a node\n  never observed, a ledger not being written, an empty ledger). UNKNOWN is never\n  a negative; the frontier entries and departures that would settle it follow.\nNo thresholds and no verdicts.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "app_id": {
+     "type": "string",
+     "description": "The registered app id (as in /apps), e.g. 'qontinui-web'."
+    },
+    "node": {
+     "type": "string",
+     "description": "A JourneyNode key (journey_graph lists the observed ones). Omit for the whole graph."
+    },
+    "since": {
+     "type": "string",
+     "description": "RFC 3339 lower bound on observedAt (e.g. 2026-10-01T00:00:00Z)."
+    },
+    "app_version": {
+     "type": "string",
+     "description": "Only edges observed on this app version."
+    },
+    "run_kind": {
+     "type": "string",
+     "enum": [
+      "agent_action",
+      "explorer",
+      "passive_session"
+     ],
+     "description": "Only edges of this run kind."
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "description": "Most items listed per section (default 50); the counts are always complete."
+    }
+   },
+   "required": [
+    "app_id"
+   ]
+  }
+ },
+ {
+  "name": "journey_edge_timing",
+  "description": "The timing of one edge (`from` -> `to`) as a distribution over its observations: n, how many had no timeline, the observation window and app versions, and per metric (firstResponseMs, settleMs, layoutShiftTotal, layoutShiftCount, layoutShiftAfterFirstResponseMs, longTaskTotalMs) min/median/p90/max over measured values with the measured, absent and unknown counts, then each observation's raw values. Never a single latency; no thresholds. The first line is COVERAGE; n=0 is UNKNOWN, never 'fast'.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "app_id": {
+     "type": "string",
+     "description": "The registered app id (as in /apps), e.g. 'qontinui-web'."
+    },
+    "from": {
+     "type": "string",
+     "description": "A JourneyNode key (journey_graph lists the observed ones)."
+    },
+    "to": {
+     "type": "string",
+     "description": "A JourneyNode key (journey_graph lists the observed ones)."
+    },
+    "since": {
+     "type": "string",
+     "description": "RFC 3339 lower bound on observedAt (e.g. 2026-10-01T00:00:00Z)."
+    },
+    "app_version": {
+     "type": "string",
+     "description": "Only edges observed on this app version."
+    },
+    "run_kind": {
+     "type": "string",
+     "enum": [
+      "agent_action",
+      "explorer",
+      "passive_session"
+     ],
+     "description": "Only edges of this run kind."
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "description": "Most items listed per section (default 50); the counts are always complete."
+    }
+   },
+   "required": [
+    "app_id",
+    "from",
+    "to"
+   ]
+  }
+ }
+]
