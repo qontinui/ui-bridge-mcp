@@ -909,7 +909,7 @@ FAILURE_PATHS: list[FailurePath] = [
         "Search result UNKNOWN for 'Save' (role: heading): none proven",
     ),
     FailurePath(
-        "sdk_cross_app_compare: Cross-app comparison UNKNOWN: the response carried "
+        "_cross_app_compare: Cross-app comparison UNKNOWN: the response carried "
         "no scores; this transport does not compare apps.",
         "sdk_cross_app_compare",
         {"source_url": "http://a", "target_url": "http://b"},
@@ -921,7 +921,7 @@ FAILURE_PATHS: list[FailurePath] = [
         "Cross-app comparison UNKNOWN",
     ),
     FailurePath(
-        "ui_diff: No previous snapshot to diff against. Call ui_snapshot first.",
+        "_ui_diff: No previous snapshot to diff against. Call ui_snapshot first.",
         "ui_diff",
         {},
         {"/ui-bridge/control/snapshot": ok({"elements": [{"id": "s"}]})},
@@ -929,7 +929,7 @@ FAILURE_PATHS: list[FailurePath] = [
         setup=_fresh("control_diff_tracker", agent_view.DiffTracker),
     ),
     FailurePath(
-        "sdk_diff: No previous snapshot to diff against. Call sdk_snapshot first.",
+        "_sdk_diff: No previous snapshot to diff against. Call sdk_snapshot first.",
         "sdk_diff",
         {},
         {"/ui-bridge/sdk/snapshot": ok({"elements": [{"id": "s"}]})},
