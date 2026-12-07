@@ -1,7 +1,9 @@
 """What a tool call returns: an answer, or a failure flagged ``isError``.
 
 Every tool family builds its replies from these, so a failure is flagged the
-same way whichever module answered.
+same way whichever module answered. It also holds the readers that take a
+producer's JSON payload apart: a wrong-shaped value reads as empty, and a bool
+is never a number.
 """
 
 from __future__ import annotations
