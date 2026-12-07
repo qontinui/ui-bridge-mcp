@@ -218,38 +218,40 @@ def _family_modules() -> list[Any]:
     ]
 
 
-def _family_ast() -> ast.Module:
-    """The tool-family modules' source, as one module."""
-    body: list[ast.stmt] = []
-    for module in _family_modules():
-        body.extend(ast.parse(inspect.getsource(module)).body)
-    return ast.Module(body=body, type_ignores=[])
+def _parsed() -> tuple[ast.Module, list[ast.FunctionDef | ast.AsyncFunctionDef]]:
+    """Every module that answers a tool call, and the dispatch functions in it.
 
-
-def _module_ast() -> ast.Module:
-    """Every module that answers a tool call: server.py and each tool family.
-
-    The ratchets below read this, so a failure path does not leave their reach
-    by moving out of server.py into a family module.
+    The module is server.py plus each tool family, so a failure path does not
+    leave the ratchets' reach by moving out of server.py. The dispatch
+    functions are ``call_tool`` and every function in a family module, taken
+    from that same tree, so a caller can tell them apart by node identity
+    rather than by a name a server.py helper might share.
     """
     server = ast.parse(inspect.getsource(server_mod))
-    return ast.Module(body=[*server.body, *_family_ast().body], type_ignores=[])
-
-
-def _dispatch_functions() -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
-    """``call_tool`` and every function in a tool-family module."""
-    server = ast.parse(inspect.getsource(server_mod))
+    families = [ast.parse(inspect.getsource(module)) for module in _family_modules()]
     call_tool = [
         node
         for node in ast.walk(server)
         if isinstance(node, ast.AsyncFunctionDef) and node.name == "call_tool"
     ]
-    family = [
+    family_functions = [
         node
-        for node in ast.walk(_family_ast())
+        for tree in families
+        for node in ast.walk(tree)
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
     ]
-    return [*call_tool, *family]
+    body = [*server.body, *(stmt for tree in families for stmt in tree.body)]
+    return ast.Module(body=body, type_ignores=[]), [*call_tool, *family_functions]
+
+
+def _module_ast() -> ast.Module:
+    """server.py and every tool-family module, as one module."""
+    return _parsed()[0]
+
+
+def _dispatch_functions() -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
+    """``call_tool`` and every function in a tool-family module."""
+    return _parsed()[1]
 
 
 def _is_failed_response_test(test: ast.expr) -> bool:
@@ -358,7 +360,8 @@ def test_no_error_text_is_returned_unflagged() -> None:
 # =============================================================================
 #
 # The two ratchets reach a failure return only when it is a direct return of an
-# ``if not <resp>.success:`` branch in call_tool, or when its text starts with
+# ``if not <resp>.success:`` branch in call_tool or in any function of a
+# tool-family module, or when its text starts with
 # "Error". Anywhere else -- an unmet precondition, a missing referent, a
 # timeout, a verdict read out of a success envelope -- a failure could lose its
 # flag with both ratchets green. Each such call site is listed below with a
@@ -378,8 +381,10 @@ def _site_template(arg: ast.expr) -> str:
 
 def _unreached_failure_sites() -> list[str]:
     """``"<tool or helper>: <message template>"`` for every site no ratchet reaches."""
-    tree = _module_ast()
-    dispatch = {fn.name for fn in _dispatch_functions()}
+    tree, dispatch_functions = _parsed()
+    # By node identity: a server.py helper sharing a name with a family
+    # function is not exempted.
+    dispatch = {id(fn) for fn in dispatch_functions}
     parents = {
         child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)
     }
@@ -443,7 +448,7 @@ def _unreached_failure_sites() -> list[str]:
         message = _site_template(node.args[0]) if node.args else ""
         if helper == "tool_error" and message.startswith("Error"):
             continue  # test_no_error_text_is_returned_unflagged reaches it
-        if function.name in dispatch and in_failed_response_branch(node):
+        if id(function) in dispatch and in_failed_response_branch(node):
             continue  # test_every_failed_response_branch_... reaches it
         scope = tool_branch(node) if function.name == "call_tool" else function.name
         if helper == "error_result":
