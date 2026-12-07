@@ -4,9 +4,10 @@ Each family module exports ``FAMILY``: its ``types.Tool`` entries and the
 handler that answers each one. ``compose`` joins them, in ``FAMILIES`` order,
 into the list ``list_tools`` serves and the table ``call_tool`` dispatches
 through, and refuses at import a duplicate name, a tool nobody answers, or a
-handler for a tool nobody lists. A family is added by appending it to
-``FAMILIES``; nothing is registered by side effect, so a module that is never
-listed here cannot drop its tools silently.
+handler for a tool nobody lists. A family is added by listing it in
+``FAMILIES`` at the position of its tools in the served list (while server.py
+still holds an inline prefix, that is the front); nothing is registered by side
+effect, so a module that is never listed here cannot drop its tools silently.
 """
 
 from __future__ import annotations
