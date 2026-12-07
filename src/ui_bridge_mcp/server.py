@@ -13,6 +13,7 @@ import base64
 import io
 import json
 import logging
+import re
 import threading
 from collections.abc import Sequence
 from typing import Any, TypeGuard
@@ -25,9 +26,12 @@ from .client import (
     AI_ASSERT_STATES,
     CODE_APP_UNREACHABLE,
     CODE_FRAME_SOURCE_MISSING,
+    FIELD_LIMIT,
     UIBridgeClient,
     UIBridgeResponse,
     Unknown,
+    _compact,
+    _finite_ms,
     sniff_image_format,
 )
 from .element_action_params import (
@@ -243,6 +247,13 @@ def _undo_redo_result(verb: str, past: str, data: Any) -> ToolResult:
 # step's answer is an action's full response (or a whole snapshot) and a batch
 # holds many of them; a cut is marked with the answer's real length.
 BATCH_STEP_DATA_LIMIT = 1000
+# How much of an app-supplied scalar a report shows. A step's label, type, index,
+# code and error, an effect verification's outcome, cause and coverage, a count
+# and a duration all arrive from the app, so each is bounded and set on ONE line:
+# a report's lines are its steps, and a value carrying a newline must not be able
+# to write a line of its own into it.
+STEP_LABEL_LIMIT = 80
+SHORT_FIELD_LIMIT = 40
 # What a step's answer carries besides what the step did: its verdict, error,
 # code and timing are on the step's own line, and its effect verification (when
 # one was asked for) is a line of its own.
@@ -259,6 +270,66 @@ _STEP_BOOKKEEPING = frozenset(
 )
 
 
+# Characters that would break a one-line rendering or the reply's own encoding.
+# U+0085, U+2028 and U+2029 end a line for ``str.splitlines`` and survive
+# ``ensure_ascii=False``; a lone surrogate is legal JSON text (``"\ud800"``) but
+# cannot be written as UTF-8, so it would fail the whole reply at the transport.
+_UNSHOWABLE = re.compile(r"[\x85\u2028\u2029\ud800-\udfff]")
+# What a JSON text cut mid-escape ends in: a lone backslash, or part of a
+# ``\uXXXX``. The leading pairs are whole ``\\`` escapes, which are not a cut.
+_CUT_ESCAPE = re.compile(r"(?<!\\)(?:\\\\)*(\\(?:u[0-9a-fA-F]{0,3})?)\Z")
+
+
+def _visible(text: str) -> str:
+    """``text`` with the characters above written as ``\\uXXXX`` escapes."""
+    return _UNSHOWABLE.sub(lambda match: f"\\u{ord(match.group()):04x}", text)
+
+
+def _shown(value: Any, limit: int = SHORT_FIELD_LIMIT) -> str:
+    """An app-supplied scalar as ONE line of at most ``limit`` characters."""
+    return _visible(_compact(value, limit))
+
+
+def _shown_or_unknown(value: Any) -> str:
+    """``_shown`` for a field the app sent, ``UNKNOWN`` for one it left out."""
+    return "UNKNOWN" if value is None or value == "" else _shown(value)
+
+
+def _json_text(value: Any, *, indent: int | None = None) -> str:
+    """``value`` as JSON text that is safe to put in a reply.
+
+    Non-ASCII text stays as written (``ensure_ascii=False``): a length is then
+    the count of characters a reader sees, and a cut cannot land inside the
+    six-character escape of one of them. The few characters that would break a
+    line or the reply's encoding are written as ``\\uXXXX`` escapes, which JSON
+    allows anywhere inside a string.
+    """
+    text = json.dumps(
+        value,
+        ensure_ascii=False,
+        indent=indent,
+        separators=(",", ":") if indent is None else None,
+        default=str,
+    )
+    return _visible(text)
+
+
+def _clip_json_text(text: str, limit: int) -> str:
+    """``text`` cut to ``limit`` characters and marked with its real length.
+
+    A cut that would end inside a JSON escape (a lone backslash, or part of a
+    ``\\uXXXX``) backs up to before it, so the kept text never ends in a
+    fragment.
+    """
+    if len(text) <= limit:
+        return text
+    kept = text[:limit]
+    cut = _CUT_ESCAPE.search(kept)
+    if cut:
+        kept = kept[: cut.start(1)]
+    return f"{kept}... [{len(text)} chars total]"
+
+
 def _yes_no(value: Any) -> str:
     """``yes`` / ``no`` for a boolean; anything else is UNKNOWN, not ``no``."""
     if isinstance(value, bool):
@@ -266,16 +337,36 @@ def _yes_no(value: Any) -> str:
     return "UNKNOWN"
 
 
+def _duration(value: Any) -> str | None:
+    """``12ms`` for a duration the app sent; ``None`` for anything that is not one.
+
+    A duration is a finite, non-negative number. A string, a boolean, NaN, an
+    infinity, a negative, an integer past a float's range, or a number too long
+    to show on a line is not a measurement, so nothing is shown for it.
+    """
+    milliseconds = _finite_ms(value)
+    if milliseconds is None:
+        return None
+    digits = f"{milliseconds:.0f}"
+    return f"{digits}ms" if len(digits) < SHORT_FIELD_LIMIT else None
+
+
 def _milliseconds(value: Any) -> str:
-    """`` in 12ms`` for a duration the producer sent; nothing for one it did not."""
-    return f" in {value:.0f}ms" if _number(value) else ""
+    """`` in 12ms`` for a duration the app sent; nothing for one it did not."""
+    took = _duration(value)
+    return f" in {took}" if took else ""
+
+
+def _count(value: Any) -> str:
+    """A count the app sent, bounded; ``unknown`` for one it did not send as a number."""
+    return _shown(_count_or_unknown(value))
 
 
 def _result_block(result: Any) -> str:
     """An action's own ``result`` as indented JSON; nothing when it sent none."""
     if result is None:
         return ""
-    return "\nResult:\n" + json.dumps(result, indent=2, default=str)
+    return "\nResult:\n" + _json_text(result, indent=2)
 
 
 def _effect_verification_line(verification: Any) -> str | None:
@@ -284,19 +375,21 @@ def _effect_verification_line(verification: Any) -> str | None:
     The app compares what the action's declaration predicted with what it
     observed (ui-bridge ``control/effect-types.ts`` EffectVerification). An
     action can succeed and still not have done what was predicted, so the
-    verdict is reported beside the success, never folded into it.
+    verdict is reported beside the success, never folded into it. Every field
+    is the app's, so each is bounded and kept to the one line.
     """
     if not isinstance(verification, dict):
         return None
     outcome = verification.get("outcome")
     containment = _as_dict(verification.get("containment"))
     return (
-        f"Effect verification: {outcome if isinstance(outcome, str) else 'UNKNOWN'} "
-        f"(cause: {verification.get('cause', 'UNKNOWN')}; every predicted change "
-        f"observed: {_yes_no(containment.get('predictedSubsetObserved'))}; every "
-        f"observed change predicted: "
+        "Effect verification: "
+        f"{_shown(outcome) if isinstance(outcome, str) and outcome else 'UNKNOWN'} "
+        f"(cause: {_shown_or_unknown(verification.get('cause'))}; every predicted "
+        f"change observed: {_yes_no(containment.get('predictedSubsetObserved'))}; "
+        f"every observed change predicted: "
         f"{_yes_no(containment.get('observedSubsetPredicted'))}; coverage: "
-        f"{containment.get('coverage', 'UNKNOWN')})"
+        f"{_shown_or_unknown(containment.get('coverage'))})"
     )
 
 
@@ -346,24 +439,45 @@ def _step_payload(data: Any) -> Any:
     return {key: value for key, value in data.items() if key not in _STEP_BOOKKEEPING}
 
 
+def _step_reason(step: dict[str, Any]) -> str:
+    """A step's own code and error as one bounded line, or nothing."""
+    code = step.get("code")
+    tag = f"[code={_shown(code)}] " if isinstance(code, str) and code else ""
+    error = step.get("error")
+    message = _shown(error, FIELD_LIMIT) if error else ""
+    return f"{tag}{message}".strip()
+
+
 def _batch_step_lines(entry: Any) -> list[str]:
-    """One batch step's line, and the answer it quotes."""
+    """One batch step's line, and the answer it quotes.
+
+    The line is built from the app's own scalars, every one bounded and kept to
+    one line (``_shown``), so a step is one line however its label reads.
+    """
     step = _as_dict(entry)
     verdict = step.get("success")
     label = step.get("label")
-    named = f' "{label}"' if isinstance(label, str) and label else ""
+    shown_label = _shown(label, STEP_LABEL_LIMIT) if isinstance(label, str) else ""
+    named = f' "{shown_label}"' if shown_label else ""
     mark = "OK" if verdict is True else "FAILED" if verdict is False else "UNKNOWN"
-    line = f"  [{step.get('index', '?')}] {step.get('type', '?')}{named} {mark}"
-    reason = f"{_code_tag(step.get('code'))}{step.get('error') or ''}".strip()
+    index = step.get("index")
+    kind = step.get("type")
+    line = (
+        f"  [{'?' if index is None else _shown(index)}] "
+        f"{_shown(kind) if kind else '?'}{named} {mark}"
+    )
+    reason = _step_reason(step)
     if verdict is not True and reason:
         line += f": {reason}"
-    line += f" ({step['durationMs']:.0f}ms)" if _number(step.get("durationMs")) else ""
+    took = _duration(step.get("durationMs"))
+    line += f" ({took})" if took else ""
     lines = [line]
     data = step.get("data")
     payload = _step_payload(data)
     if payload not in (None, "", [], {}):
-        quoted = json.dumps(payload, separators=(",", ":"), default=str)
-        lines.append(f"      {truncate_field(quoted, BATCH_STEP_DATA_LIMIT)}")
+        lines.append(
+            f"      {_clip_json_text(_json_text(payload), BATCH_STEP_DATA_LIMIT)}"
+        )
     # A step run with verifyEffect answers with the verdict beside its result.
     verification = _effect_verification_line(_as_dict(data).get("effectVerification"))
     if verification is not None:
@@ -388,11 +502,11 @@ def _batch_report(batch: dict[str, Any]) -> str:
         else "outcome UNKNOWN"
     )
     lines = [
-        f"Batch {head}: {_count_or_unknown(batch.get('completed'))} of "
-        f"{_count_or_unknown(batch.get('total'))} steps ran "
-        f"({_count_or_unknown(batch.get('succeededCount'))} succeeded, "
-        f"{_count_or_unknown(batch.get('failedCount'))} failed, "
-        f"{_count_or_unknown(batch.get('skippedCount'))} not run)"
+        f"Batch {head}: {_count(batch.get('completed'))} of "
+        f"{_count(batch.get('total'))} steps ran "
+        f"({_count(batch.get('succeededCount'))} succeeded, "
+        f"{_count(batch.get('failedCount'))} failed, "
+        f"{_count(batch.get('skippedCount'))} not run)"
         f"{_milliseconds(batch.get('durationMs'))}."
     ]
     for entry in _as_list(batch.get("results")):
@@ -400,7 +514,7 @@ def _batch_report(batch: dict[str, Any]) -> str:
     skipped = batch.get("skippedCount")
     if _number(skipped) and skipped > 0:
         lines.append(
-            f"  {skipped} step(s) not run: an earlier step failed and "
+            f"  {_count(skipped)} step(s) not run: an earlier step failed and "
             "stop_on_error stopped the batch."
         )
     return "\n".join(lines)
