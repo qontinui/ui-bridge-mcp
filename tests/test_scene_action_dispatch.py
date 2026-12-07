@@ -23,6 +23,7 @@ from typing import Any
 import pytest
 from mcp import types
 
+import ui_bridge_mcp.runtime as runtime
 import ui_bridge_mcp.server as server_mod
 
 from .mcp_session import answering
@@ -35,8 +36,8 @@ def _dispatch(name: str, arguments: dict[str, Any]) -> tuple[bool, str]:
         try:
             result = await server_mod.call_tool(name, arguments)
         finally:
-            if server_mod.client is not None:
-                await server_mod.client.close()
+            if runtime.client is not None:
+                await runtime.client.close()
         if isinstance(result, types.CallToolResult):
             items = result.content
             is_error = result.isError

@@ -29,6 +29,8 @@ import httpx
 import pytest
 from mcp import types
 
+import ui_bridge_mcp.agent_view as agent_view
+import ui_bridge_mcp.runtime as runtime
 import ui_bridge_mcp.server as server_mod
 from ui_bridge_mcp.client import (
     DEFAULT_TIMEOUT,
@@ -554,9 +556,9 @@ def test_element_id_is_quoted_into_one_path_segment(
 def test_agent_ref_resolves_to_the_registered_element(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    refs = server_mod.RefManager()
+    refs = agent_view.RefManager()
     ref = refs.assign(CUBE)
-    monkeypatch.setattr(server_mod, "ref_manager", refs)
+    monkeypatch.setattr(runtime, "ref_manager", refs)
     runner = answering(monkeypatch, {CUBE_ACTION: ok(acted())})
     result = call("sdk_element_action", {"element_id": ref, "action": "spin"})
     assert result.isError is False
@@ -892,8 +894,8 @@ def dispatch(name: str, arguments: dict[str, Any]) -> tuple[bool, str]:
         try:
             result = await server_mod.call_tool(name, arguments)
         finally:
-            if server_mod.client is not None:
-                await server_mod.client.close()
+            if runtime.client is not None:
+                await runtime.client.close()
         if isinstance(result, types.CallToolResult):
             return result.isError, text(result)
         return False, "\n".join(getattr(item, "text", "") for item in result)
@@ -2663,7 +2665,7 @@ def test_the_older_renderer_keeps_its_output_for_a_well_formed_diff() -> None:
             "uiConsequences": {"renderBlocked": True, "elementsRemoved": ["a"]},
         },
     }
-    assert server_mod.format_action_error_info(data) == (
+    assert agent_view.format_action_error_info(data) == (
         "\n\nError Diff:\n  NEW (1):\n    [high] m\n           reason: r\n"
         "  RESOLVED (1):\n    old\n  errorDelta: +1"
         "\n\nError Impact:\n  error: [high] boom\n  recoveryStatus: ok\n"
