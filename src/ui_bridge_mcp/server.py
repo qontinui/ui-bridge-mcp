@@ -14,8 +14,7 @@ import io
 import json
 import logging
 import threading
-from collections.abc import Sequence
-from typing import Any, TypeGuard
+from typing import Any
 
 from mcp import types
 from mcp.server import Server
@@ -46,24 +45,19 @@ from .elements import (
     stated_enabled,
     stated_visibility,
 )
-from .journey import DEFAULT_LIST_LIMIT as JOURNEY_LIST_LIMIT
-from .journey import FILTER_ARGS as JOURNEY_FILTER_ARGS
-from .journey import RUN_KINDS as JOURNEY_RUN_KINDS
-from .journey import (
-    format_dead_ends,
-    format_edge_timing,
-    format_frontier,
-    format_graph,
-    format_prior_knowledge,
-    format_reachable,
-    format_steps,
-)
-from .journey import format_health as format_journey_health
 from .media_projection import (
     image_assertions,
     project_audit_snapshot,
     unread_image_ids,
 )
+from .results import ToolResult
+from .results import as_dict as _as_dict
+from .results import as_list as _as_list
+from .results import code_tag as _code_tag
+from .results import error_result as _error_result
+from .results import is_number as _number
+from .results import text as _text
+from .results import tool_error as _tool_error
 from .screenshot import (
     AnnotationOptions,
     BaselineStore,
@@ -76,6 +70,7 @@ from .screenshot import (
     mime_type_for_format,
 )
 from .timeline import format_timeline
+from .tools import registry
 
 # Configure logging
 logging.basicConfig(
@@ -89,44 +84,6 @@ server = Server("ui-bridge-mcp")
 client: UIBridgeClient | None = None
 baseline_store = BaselineStore()
 delta_encoder = DeltaEncoder()
-
-
-# What a tool returns: content blocks for an answer, or a CallToolResult that
-# carries the protocol's isError flag for a failure (see ``_tool_error``).
-ToolResult = list[types.TextContent | types.ImageContent] | types.CallToolResult
-
-
-def _tool_error(
-    text: str, images: Sequence[types.ImageContent] = ()
-) -> types.CallToolResult:
-    """A failed tool call, flagged as one; ``images`` ride along after the text.
-
-    The MCP spec reports a tool's own failure inside the result with
-    ``isError: true``, so a client can tell a failure from an answer without
-    parsing text. A plain content list always reaches the client as
-    ``isError: false``, and so did every failure here until 2026-10-13.
-
-    Use this when the tool could not do what was asked: the runner or app was
-    unreachable or answered with a failure, an argument was missing or bad, a
-    precondition was unmet, a referenced thing was not there, or a wait timed
-    out. An answer that happens to be empty (no matches, an empty clipboard, no
-    changes) is still an answer and is not an error.
-    """
-    return types.CallToolResult(
-        content=[types.TextContent(type="text", text=text), *images], isError=True
-    )
-
-
-def _error_result(
-    response: UIBridgeResponse, prefix: str = "Error"
-) -> types.CallToolResult:
-    """Tool result for a failed UI Bridge call, flagged ``isError: true``.
-
-    Carries the typed ``code`` and HTTP ``status`` (see
-    ``UIBridgeResponse.describe_error``) so the MCP consumer can branch on the
-    cause instead of parsing English.
-    """
-    return _tool_error(f"{prefix}: {response.describe_error()}")
 
 
 def get_client() -> UIBridgeClient:
@@ -145,21 +102,6 @@ def get_client() -> UIBridgeClient:
 # but what it asked for did not happen. Each helper below reads the producer's
 # own verdict field and flags the failure. A verdict field that is absent or not
 # a boolean is UNKNOWN, and UNKNOWN is never reported as a success.
-
-
-def _as_dict(data: Any) -> dict[str, Any]:
-    """``data`` when it is a JSON object, else an empty one."""
-    return data if isinstance(data, dict) else {}
-
-
-def _as_list(data: Any) -> list[Any]:
-    """``data`` when it is a JSON array, else an empty one."""
-    return data if isinstance(data, list) else []
-
-
-def _code_tag(code: Any) -> str:
-    """A ``[code=...]`` prefix for a producer's own failure code, if it sent one."""
-    return f"[code={code}] " if isinstance(code, str) and code else ""
 
 
 def _assertion_result(text: str, state: str, data: Any) -> ToolResult:
@@ -353,16 +295,6 @@ def _wait_for_change_result(data: Any) -> ToolResult:
             type="text", text="Change detected. The response carried no diff."
         )
     ]
-
-
-def _text(text: str) -> list[types.TextContent | types.ImageContent]:
-    """An answer: one text block."""
-    return [types.TextContent(type="text", text=text)]
-
-
-def _number(value: Any) -> TypeGuard[int | float]:
-    """``value`` is a JSON number (a bool is not)."""
-    return isinstance(value, int | float) and not isinstance(value, bool)
 
 
 def _relay_payload_error(data: Any, expected: str) -> str | None:
@@ -2782,71 +2714,10 @@ _WAIT_FOR_CHANGE_SCHEMA: dict[str, Any] = {
 }
 
 
-# =============================================================================
-# Journey queries (runner ``GET /apps/{app_id}/journey/*``)
-# =============================================================================
-
-_JOURNEY_COMMON = """
-
-Answers from the runner's journey ledger: the configurations users and agents
-were OBSERVED in, and the navigation edges between them. The output's FIRST
-line is COVERAGE (ledger state, edges/nodes observed, open frontier, what was
-left unmeasured, the filter applied); the second is ANSWER, one of:
-- MEASURED: a positive answer (DEGRADED when parts of the graph are unmeasured);
-- ABSENT: a SETTLED negative - every part searched was fully explored;
-- UNKNOWN (<code>): the negative could NOT be settled (open frontier, a node
-  never observed, a ledger not being written, an empty ledger). UNKNOWN is never
-  a negative; the frontier entries and departures that would settle it follow.
-No thresholds and no verdicts."""
-
-
-def _journey_schema(
-    properties: dict[str, Any], required: Sequence[str] = (), *, filtered: bool = True
-) -> dict[str, Any]:
-    """An inputSchema: ``app_id``, the route's own args, the filter and ``limit``."""
-    props: dict[str, Any] = {
-        "app_id": {
-            "type": "string",
-            "description": "The registered app id (as in /apps), e.g. 'qontinui-web'.",
-        },
-        **properties,
-    }
-    if filtered:
-        props.update(
-            {
-                "since": {
-                    "type": "string",
-                    "description": "RFC 3339 lower bound on observedAt (e.g. 2026-10-01T00:00:00Z).",
-                },
-                "app_version": {
-                    "type": "string",
-                    "description": "Only edges observed on this app version.",
-                },
-                "run_kind": {
-                    "type": "string",
-                    "enum": list(JOURNEY_RUN_KINDS),
-                    "description": "Only edges of this run kind.",
-                },
-                "limit": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "description": (
-                        "Most items listed per section (default "
-                        f"{JOURNEY_LIST_LIMIT}); the counts are always complete."
-                    ),
-                },
-            }
-        )
-    return {
-        "type": "object",
-        "properties": props,
-        "required": ["app_id", *required],
-    }
-
-
-_NODE_KEY = "A JourneyNode key (journey_graph lists the observed ones)."
-
-TOOLS = [
+# The tools not yet moved into a family module (plan 2026-12-07-ui-bridge-mcp-
+# server-py-splits-into-tool-family-modules). Families leave from the end of this
+# list, so the registry's tools are always the served list's tail.
+_INLINE_TOOLS = [
     # Health check
     types.Tool(
         name="ui_health",
@@ -5855,108 +5726,9 @@ Examples:
             "required": ["expression"],
         },
     ),
-    # Journey queries (runner GET /apps/{app_id}/journey/*)
-    types.Tool(
-        name="journey_health",
-        description=(
-            "Whether the app's journey ledger is being written (writing / "
-            "schema_absent / write_failing), the schema probe, and this runner "
-            "process's ledger counters. Read this before trusting any journey "
-            "answer: a ledger that is not writing describes a stale graph."
-        ),
-        inputSchema=_journey_schema({}, filtered=False),
-    ),
-    types.Tool(
-        name="journey_graph",
-        description=(
-            "The observed graph: each node key (the `from` / `to` / `node` the "
-            "other journey tools take) with what is left open at it, each "
-            "aggregated edge with an observed destination, whatever its trigger or "
-            "outcome, and the rows left out. A node with a valid open frontier row "
-            "is listed whatever the filter. Start here when you have no node key."
-            + _JOURNEY_COMMON
-        ),
-        inputSchema=_journey_schema({}),
-    ),
-    types.Tool(
-        name="journey_reachable_from",
-        description=(
-            "Every observed node reachable from `from` over affordance navigations "
-            "that changed the page, with its step count." + _JOURNEY_COMMON
-        ),
-        inputSchema=_journey_schema(
-            {"from": {"type": "string", "description": _NODE_KEY}}, ["from"]
-        ),
-    ),
-    types.Tool(
-        name="journey_steps_to",
-        description=(
-            "The shortest observed path (hop count and edges) from `from` to `to`. "
-            "ABSENT means NOT_REACHABLE (settled); UNKNOWN means it could not be "
-            "settled - never read UNKNOWN as unreachable." + _JOURNEY_COMMON
-        ),
-        inputSchema=_journey_schema(
-            {
-                "from": {"type": "string", "description": _NODE_KEY},
-                "to": {"type": "string", "description": _NODE_KEY},
-            },
-            ["from", "to"],
-        ),
-    ),
-    types.Tool(
-        name="journey_dead_ends",
-        description=(
-            "Observed nodes a user cannot leave by an affordance (settled dead "
-            "ends, with back_only true/false/UNKNOWN), listed separately from "
-            "unexplored or unsettled nodes, which are NOT dead ends." + _JOURNEY_COMMON
-        ),
-        inputSchema=_journey_schema({}),
-    ),
-    types.Tool(
-        name="journey_requires_prior_knowledge",
-        description=(
-            "Observed nodes reached ONLY by URL (initial/push/replace/hash), never "
-            "by an affordance or back from another node - pages a user must already "
-            "know the address of." + _JOURNEY_COMMON
-        ),
-        inputSchema=_journey_schema({}),
-    ),
-    types.Tool(
-        name="journey_frontier",
-        description=(
-            "The open frontier: affordances seen and never activated, per node "
-            "(or at one `node`), with why each is still open." + _JOURNEY_COMMON
-        ),
-        inputSchema=_journey_schema(
-            {
-                "node": {
-                    "type": "string",
-                    "description": _NODE_KEY + " Omit for the whole graph.",
-                }
-            }
-        ),
-    ),
-    types.Tool(
-        name="journey_edge_timing",
-        description=(
-            "The timing of one edge (`from` -> `to`) as a distribution over its "
-            "observations: n, how many had no timeline, the observation window "
-            "and app versions, and per metric (firstResponseMs, settleMs, "
-            "layoutShiftTotal, layoutShiftCount, layoutShiftAfterFirstResponseMs, "
-            "longTaskTotalMs) min/median/p90/max over measured values with the "
-            "measured, absent and unknown counts, then each observation's raw "
-            "values. Never a single latency; no thresholds. The first line is "
-            "COVERAGE; n=0 is UNKNOWN, never 'fast'."
-        ),
-        inputSchema=_journey_schema(
-            {
-                "from": {"type": "string", "description": _NODE_KEY},
-                "to": {"type": "string", "description": _NODE_KEY},
-            },
-            ["from", "to"],
-        ),
-    ),
 ]
+
+TOOLS = [*_INLINE_TOOLS, *registry.TOOLS]
 
 
 @server.list_tools()  # type: ignore
@@ -5977,6 +5749,10 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
         )
 
     try:
+        handler = registry.DISPATCH.get(name)
+        if handler is not None:
+            return await handler(ui_client, name, arguments)
+
         # Health check
         if name == "ui_health":
             response = await ui_client.health()
@@ -6166,9 +5942,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             pointer = pointer_params("click", arguments)
             if isinstance(pointer, str):
                 return _tool_error(f"Error: {pointer}")
-            response = await ui_client.control_action(
-                element_id, "click", pointer
-            )
+            response = await ui_client.control_action(element_id, "click", pointer)
             if not response.success:
                 return _error_result(response)
             msg = f"Clicked element: {element_id}"
@@ -6209,9 +5983,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             pointer = pointer_params("hover", arguments)
             if isinstance(pointer, str):
                 return _tool_error(f"Error: {pointer}")
-            response = await ui_client.control_action(
-                element_id, "hover", pointer
-            )
+            response = await ui_client.control_action(element_id, "hover", pointer)
             if not response.success:
                 return _error_result(response)
             msg = f"Hovered element: {element_id}"
@@ -6239,9 +6011,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             pointer = pointer_params("rightClick", arguments)
             if isinstance(pointer, str):
                 return _tool_error(f"Error: {pointer}")
-            response = await ui_client.control_action(
-                element_id, "rightClick", pointer
-            )
+            response = await ui_client.control_action(element_id, "rightClick", pointer)
             if not response.success:
                 return _error_result(response)
             msg = f"Right-clicked element: {element_id}"
@@ -6868,9 +6638,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             pointer = pointer_params("click", arguments)
             if isinstance(pointer, str):
                 return _tool_error(f"Error: {pointer}")
-            response = await ui_client.sdk_element_action(
-                element_id, "click", pointer
-            )
+            response = await ui_client.sdk_element_action(element_id, "click", pointer)
             if not response.success:
                 return _error_result(response)
             msg = f"Clicked element: {element_id}"
@@ -6934,9 +6702,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             pointer = pointer_params("hover", arguments)
             if isinstance(pointer, str):
                 return _tool_error(f"Error: {pointer}")
-            response = await ui_client.sdk_element_action(
-                element_id, "hover", pointer
-            )
+            response = await ui_client.sdk_element_action(element_id, "hover", pointer)
             if not response.success:
                 return _error_result(response)
             msg = f"Hovered element: {element_id}"
@@ -9481,91 +9247,12 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
                 )
             ]
 
-        elif name in _JOURNEY_ROUTES:
-            return await _journey_tool(ui_client, name, arguments)
-
         else:
             return _tool_error(f"Unknown tool: {name}")
 
     except Exception as e:
         logger.exception(f"Error calling tool {name}")
         return _tool_error(f"Error: {str(e)}")
-
-
-# =============================================================================
-# Journey tool dispatch
-# =============================================================================
-
-# Tool name -> (runner route, the node-key arguments it takes, required ones).
-_JOURNEY_ROUTES: dict[str, tuple[str, tuple[str, ...], tuple[str, ...]]] = {
-    "journey_health": ("health", (), ()),
-    "journey_graph": ("graph", (), ()),
-    "journey_reachable_from": ("reachable", ("from",), ("from",)),
-    "journey_steps_to": ("steps", ("from", "to"), ("from", "to")),
-    "journey_dead_ends": ("dead-ends", (), ()),
-    "journey_requires_prior_knowledge": ("prior-knowledge", (), ()),
-    "journey_frontier": ("frontier", ("node",), ()),
-    "journey_edge_timing": ("edge-timing", ("from", "to"), ("from", "to")),
-}
-
-
-def _str_arg(arguments: dict[str, Any], key: str) -> str | None:
-    value = arguments.get(key)
-    return value if isinstance(value, str) and value else None
-
-
-async def _journey_tool(
-    ui_client: UIBridgeClient, name: str, arguments: dict[str, Any]
-) -> ToolResult:
-    """Call one journey route and render its answer, COVERAGE line first.
-
-    An ``unknown`` answer is an answer, not a tool failure: the runner looked
-    and could not settle the question. Only a failed request is an error.
-    """
-    route, node_args, required = _JOURNEY_ROUTES[name]
-    app_id = _str_arg(arguments, "app_id")
-    if app_id is None:
-        return _tool_error(f"{name}: `app_id` is required")
-    missing = [arg for arg in required if _str_arg(arguments, arg) is None]
-    if missing:
-        return _tool_error(f"{name}: {', '.join(f'`{m}`' for m in missing)} required")
-    # The input schema holds ``limit`` to an integer >= 1.
-    limit = int(arguments.get("limit", JOURNEY_LIST_LIMIT))
-
-    params: dict[str, str] = {}
-    for arg in node_args:
-        value = _str_arg(arguments, arg)
-        if value is not None:
-            params[arg] = value
-    requested: dict[str, str] = {}
-    if route != "health":
-        for arg in JOURNEY_FILTER_ARGS:
-            value = _str_arg(arguments, arg)
-            if value is not None:
-                requested[arg] = value
-        params.update(requested)
-
-    response = await ui_client.journey(app_id, route, params)
-    if not response.success:
-        return _error_result(response, prefix=f"{name} ({app_id})")
-    body = response.data
-    if route == "health":
-        text = format_journey_health(body)
-    elif route == "graph":
-        text = format_graph(body, requested, limit)
-    elif route == "reachable":
-        text = format_reachable(body, params["from"], requested, limit)
-    elif route == "steps":
-        text = format_steps(body, params["from"], params["to"], requested, limit)
-    elif route == "dead-ends":
-        text = format_dead_ends(body, requested, limit)
-    elif route == "prior-knowledge":
-        text = format_prior_knowledge(body, requested, limit)
-    elif route == "frontier":
-        text = format_frontier(body, params.get("node"), requested, limit)
-    else:
-        text = format_edge_timing(body, params["from"], params["to"], requested, limit)
-    return _text(text)
 
 
 # =============================================================================
