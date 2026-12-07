@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from .client import FIELD_LIMIT
 from .elements import element_state, stated_enabled, stated_visibility
+from .results import is_number as _number
 
 # =============================================================================
 # Agent Mode: Compact Refs
@@ -131,96 +133,112 @@ def truncate_field(text: str | None, max_len: int) -> str | None:
     return f"{text[:max_len]}... [{len(text)} chars total]"
 
 
-def format_action_error_info(response_data: dict[str, Any] | None) -> str:
+def format_action_error_info(
+    response_data: dict[str, Any] | None, *, bounded: bool = False
+) -> str:
     """Extract errorDiff and errorImpact from an action response and format for AI.
 
     Returns an empty string if no error information is present, or a formatted
-    summary of new/resolved errors and UI consequences.
+    summary of new/resolved errors and UI consequences. A malformed part (an
+    ``errorDiff`` or ``errorImpact`` that is not an object, an entry that is not
+    one) is skipped, never raised on: the action succeeded and must read so.
+
+    ``bounded`` sets every app-supplied word on one line of at most
+    ``FIELD_LIMIT`` characters (``_shown``). The older callers leave it off and
+    keep their output as it was.
     """
-    if not response_data:
+    if not isinstance(response_data, dict) or not response_data:
         return ""
+
+    def fmt(value: Any) -> Any:
+        if not bounded:
+            return value
+        # Deferred: server imports this module, and owns the one-line renderer.
+        from .server import _shown
+
+        return _shown(value, FIELD_LIMIT)
+
+    def event_message(err: dict[str, Any]) -> Any:
+        event = err.get("event", {})
+        if not isinstance(event, dict):
+            return ""
+        args = event.get("args")
+        msg = event.get(
+            "message",
+            args[0] if isinstance(args, list) and args else "",
+        )
+        if isinstance(msg, str) and len(msg) > 200:
+            msg = msg[:200] + "..."
+        return msg
 
     parts: list[str] = []
 
     # Error diff: new vs resolved errors
     error_diff = response_data.get("errorDiff")
-    if error_diff:
+    if isinstance(error_diff, dict) and error_diff:
         new_errors = error_diff.get("newErrors", [])
+        new_errors = new_errors if isinstance(new_errors, list) else []
         resolved = error_diff.get("resolvedErrors", [])
+        resolved = resolved if isinstance(resolved, list) else []
         delta = error_diff.get("errorDelta", 0)
+        delta = delta if _number(delta) else 0
 
         if new_errors or resolved:
             diff_lines: list[str] = []
             if new_errors:
                 diff_lines.append(f"  NEW ({len(new_errors)}):")
                 for err in new_errors[:5]:  # Cap at 5 to avoid flooding
+                    if not isinstance(err, dict):
+                        continue
                     severity = err.get("severity", "unknown")
                     reason = err.get("reason", "")
-                    event = err.get("event", {})
-                    msg = event.get(
-                        "message",
-                        (
-                            event.get("args", [""])[0]
-                            if isinstance(event.get("args"), list)
-                            else ""
-                        ),
-                    )
-                    if isinstance(msg, str) and len(msg) > 200:
-                        msg = msg[:200] + "..."
-                    diff_lines.append(f"    [{severity}] {msg}")
+                    msg = event_message(err)
+                    diff_lines.append(f"    [{fmt(severity)}] {fmt(msg)}")
                     if reason:
-                        diff_lines.append(f"           reason: {reason}")
+                        diff_lines.append(f"           reason: {fmt(reason)}")
                 if len(new_errors) > 5:
                     diff_lines.append(f"    ... and {len(new_errors) - 5} more")
             if resolved:
                 diff_lines.append(f"  RESOLVED ({len(resolved)}):")
                 for err in resolved[:3]:
-                    event = err.get("event", {})
-                    msg = event.get(
-                        "message",
-                        (
-                            event.get("args", [""])[0]
-                            if isinstance(event.get("args"), list)
-                            else ""
-                        ),
-                    )
-                    if isinstance(msg, str) and len(msg) > 200:
-                        msg = msg[:200] + "..."
-                    diff_lines.append(f"    {msg}")
+                    if not isinstance(err, dict):
+                        continue
+                    diff_lines.append(f"    {fmt(event_message(err))}")
             if delta != 0:
                 diff_lines.append(f"  errorDelta: {'+' if delta > 0 else ''}{delta}")
             parts.append("Error Diff:\n" + "\n".join(diff_lines))
 
     # Error impact: UI consequences assessment
     error_impact = response_data.get("errorImpact")
-    if error_impact:
+    if isinstance(error_impact, dict) and error_impact:
         impact_lines: list[str] = []
         error_info = error_impact.get("error", {})
-        if error_info:
+        if isinstance(error_info, dict) and error_info:
             impact_lines.append(
-                f"  error: [{error_info.get('severity', '?')}] {error_info.get('message', '?')}"
+                f"  error: [{fmt(error_info.get('severity', '?'))}] "
+                f"{fmt(error_info.get('message', '?'))}"
             )
         recovery = error_impact.get("recoveryStatus")
         if recovery:
-            impact_lines.append(f"  recoveryStatus: {recovery}")
+            impact_lines.append(f"  recoveryStatus: {fmt(recovery)}")
         consequences = error_impact.get("uiConsequences", {})
-        if consequences:
+        if isinstance(consequences, dict) and consequences:
             if consequences.get("renderBlocked"):
                 impact_lines.append("  RENDER BLOCKED (component tree crashed)")
             if consequences.get("errorBoundaryTriggered"):
                 impact_lines.append("  Error boundary triggered")
             removed = consequences.get("elementsRemoved", [])
-            if removed:
-                impact_lines.append(f"  elementsRemoved: {removed[:10]}")
+            if isinstance(removed, list) and removed:
+                impact_lines.append(f"  elementsRemoved: {fmt(removed[:10])}")
             added = consequences.get("elementsAdded", [])
-            if added:
-                impact_lines.append(f"  elementsAdded: {added[:10]}")
+            if isinstance(added, list) and added:
+                impact_lines.append(f"  elementsAdded: {fmt(added[:10])}")
             disabled = consequences.get("elementsDisabled", [])
-            if disabled:
-                impact_lines.append(f"  elementsDisabled: {disabled[:10]}")
+            if isinstance(disabled, list) and disabled:
+                impact_lines.append(f"  elementsDisabled: {fmt(disabled[:10])}")
             nav = consequences.get("navigationTriggered")
             if nav:
-                impact_lines.append(f"  navigationTriggered: {nav}")
+                impact_lines.append(f"  navigationTriggered: {fmt(nav)}")
         if impact_lines:
             parts.append("Error Impact:\n" + "\n".join(impact_lines))
 

@@ -261,20 +261,53 @@ def _shown_or_unknown(value: Any) -> str:
 def _json_text(value: Any, *, indent: int | None = None) -> str:
     """``value`` as JSON text that is safe to put in a reply.
 
+    A result nested too deep for the encoder falls back to the compact form,
+    and past that to one line saying how deep it is, so an action that ran still
+    reads as having run.
+
     Non-ASCII text stays as written (``ensure_ascii=False``): a length is then
     the count of characters a reader sees, and a cut cannot land inside the
     six-character escape of one of them. The few characters that would break a
     line or the reply's encoding are written as ``\\uXXXX`` escapes, which JSON
     allows anywhere inside a string.
     """
-    text = json.dumps(
+    try:
+        text = _dump_json(value, indent)
+    except RecursionError:
+        # ``indent`` nests the encoder's own calls about three times as deep as
+        # the compact form does, so a result that fits one may not fit the other.
+        try:
+            text = _dump_json(value, None)
+        except RecursionError:
+            return f"[result nested {_depth(value)} levels deep: too deeply nested to show]"
+    return _visible(text)
+
+
+def _dump_json(value: Any, indent: int | None) -> str:
+    return json.dumps(
         value,
         ensure_ascii=False,
         indent=indent,
         separators=(",", ":") if indent is None else None,
         default=str,
     )
-    return _visible(text)
+
+
+def _depth(value: Any) -> int:
+    """How many levels of list or dict ``value`` nests, counted without recursion."""
+    deepest = 0
+    stack: list[tuple[Any, int]] = [(value, 1)]
+    while stack:
+        item, level = stack.pop()
+        if isinstance(item, dict):
+            children: list[Any] = list(item.values())
+        elif isinstance(item, list):
+            children = item
+        else:
+            continue
+        deepest = max(deepest, level)
+        stack.extend((child, level + 1) for child in children)
+    return deepest
 
 
 def _clip_json_text(text: str, limit: int, advice: str = "") -> str:
@@ -593,6 +626,13 @@ def _route_id_problem(argument: str, value: Any, *, in_path: bool = True) -> str
     """
     if not isinstance(value, str):
         return f"{argument} must be a string, got {type(value).__name__}. Nothing was sent."
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return (
+            f"{argument} holds a lone surrogate, which is not text that can be "
+            "sent. Nothing was sent: pass the ID the app registered it under."
+        )
     if not value:
         return (
             f"{argument} is empty. Nothing was sent: pass the ID the app "
@@ -5637,7 +5677,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
                 return _error_result(response)
             msg = f"Executed action '{action}' on element: {element_id}"
             msg += _result_block(_as_dict(response.data).get("result"))
-            msg += format_action_error_info(response.data)
+            msg += format_action_error_info(response.data, bounded=True)
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "sdk_control_batch":
