@@ -335,20 +335,53 @@ def _shown_or_unknown(value: Any) -> str:
 def _json_text(value: Any, *, indent: int | None = None) -> str:
     """``value`` as JSON text that is safe to put in a reply.
 
+    A result nested too deep for the encoder falls back to the compact form,
+    and past that to one line saying how deep it is, so an action that ran still
+    reads as having run.
+
     Non-ASCII text stays as written (``ensure_ascii=False``): a length is then
     the count of characters a reader sees, and a cut cannot land inside the
     six-character escape of one of them. The few characters that would break a
     line or the reply's encoding are written as ``\\uXXXX`` escapes, which JSON
     allows anywhere inside a string.
     """
-    text = json.dumps(
+    try:
+        text = _dump_json(value, indent)
+    except RecursionError:
+        # ``indent`` nests the encoder's own calls about three times as deep as
+        # the compact form does, so a result that fits one may not fit the other.
+        try:
+            text = _dump_json(value, None)
+        except RecursionError:
+            return f"[result nested {_depth(value)} levels deep: too deeply nested to show]"
+    return _visible(text)
+
+
+def _dump_json(value: Any, indent: int | None) -> str:
+    return json.dumps(
         value,
         ensure_ascii=False,
         indent=indent,
         separators=(",", ":") if indent is None else None,
         default=str,
     )
-    return _visible(text)
+
+
+def _depth(value: Any) -> int:
+    """How many levels of list or dict ``value`` nests, counted without recursion."""
+    deepest = 0
+    stack: list[tuple[Any, int]] = [(value, 1)]
+    while stack:
+        item, level = stack.pop()
+        if isinstance(item, dict):
+            children: list[Any] = list(item.values())
+        elif isinstance(item, list):
+            children = item
+        else:
+            continue
+        deepest = max(deepest, level)
+        stack.extend((child, level + 1) for child in children)
+    return deepest
 
 
 def _clip_json_text(text: str, limit: int, advice: str = "") -> str:
@@ -667,6 +700,13 @@ def _route_id_problem(argument: str, value: Any, *, in_path: bool = True) -> str
     """
     if not isinstance(value, str):
         return f"{argument} must be a string, got {type(value).__name__}. Nothing was sent."
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return (
+            f"{argument} holds a lone surrogate, which is not text that can be "
+            "sent. Nothing was sent: pass the ID the app registered it under."
+        )
     if not value:
         return (
             f"{argument} is empty. Nothing was sent: pass the ID the app "
@@ -2406,96 +2446,107 @@ def truncate_field(text: str | None, max_len: int) -> str | None:
     return f"{text[:max_len]}... [{len(text)} chars total]"
 
 
-def format_action_error_info(response_data: dict[str, Any] | None) -> str:
+def format_action_error_info(
+    response_data: dict[str, Any] | None, *, bounded: bool = False
+) -> str:
     """Extract errorDiff and errorImpact from an action response and format for AI.
 
     Returns an empty string if no error information is present, or a formatted
-    summary of new/resolved errors and UI consequences.
+    summary of new/resolved errors and UI consequences. A malformed part (an
+    ``errorDiff`` or ``errorImpact`` that is not an object, an entry that is not
+    one) is skipped, never raised on: the action succeeded and must read so.
+
+    ``bounded`` sets every app-supplied word on one line of at most
+    ``FIELD_LIMIT`` characters (``_shown``). The older callers leave it off and
+    keep their output as it was.
     """
-    if not response_data:
+    if not isinstance(response_data, dict) or not response_data:
         return ""
+
+    def fmt(value: Any) -> Any:
+        return _shown(value, FIELD_LIMIT) if bounded else value
+
+    def event_message(err: dict[str, Any]) -> Any:
+        event = err.get("event", {})
+        if not isinstance(event, dict):
+            return ""
+        args = event.get("args")
+        msg = event.get(
+            "message",
+            args[0] if isinstance(args, list) and args else "",
+        )
+        if isinstance(msg, str) and len(msg) > 200:
+            msg = msg[:200] + "..."
+        return msg
 
     parts: list[str] = []
 
     # Error diff: new vs resolved errors
     error_diff = response_data.get("errorDiff")
-    if error_diff:
+    if isinstance(error_diff, dict) and error_diff:
         new_errors = error_diff.get("newErrors", [])
+        new_errors = new_errors if isinstance(new_errors, list) else []
         resolved = error_diff.get("resolvedErrors", [])
+        resolved = resolved if isinstance(resolved, list) else []
         delta = error_diff.get("errorDelta", 0)
+        delta = delta if _number(delta) else 0
 
         if new_errors or resolved:
             diff_lines: list[str] = []
             if new_errors:
                 diff_lines.append(f"  NEW ({len(new_errors)}):")
                 for err in new_errors[:5]:  # Cap at 5 to avoid flooding
+                    if not isinstance(err, dict):
+                        continue
                     severity = err.get("severity", "unknown")
                     reason = err.get("reason", "")
-                    event = err.get("event", {})
-                    msg = event.get(
-                        "message",
-                        (
-                            event.get("args", [""])[0]
-                            if isinstance(event.get("args"), list)
-                            else ""
-                        ),
-                    )
-                    if isinstance(msg, str) and len(msg) > 200:
-                        msg = msg[:200] + "..."
-                    diff_lines.append(f"    [{severity}] {msg}")
+                    msg = event_message(err)
+                    diff_lines.append(f"    [{fmt(severity)}] {fmt(msg)}")
                     if reason:
-                        diff_lines.append(f"           reason: {reason}")
+                        diff_lines.append(f"           reason: {fmt(reason)}")
                 if len(new_errors) > 5:
                     diff_lines.append(f"    ... and {len(new_errors) - 5} more")
             if resolved:
                 diff_lines.append(f"  RESOLVED ({len(resolved)}):")
                 for err in resolved[:3]:
-                    event = err.get("event", {})
-                    msg = event.get(
-                        "message",
-                        (
-                            event.get("args", [""])[0]
-                            if isinstance(event.get("args"), list)
-                            else ""
-                        ),
-                    )
-                    if isinstance(msg, str) and len(msg) > 200:
-                        msg = msg[:200] + "..."
-                    diff_lines.append(f"    {msg}")
+                    if not isinstance(err, dict):
+                        continue
+                    diff_lines.append(f"    {fmt(event_message(err))}")
             if delta != 0:
                 diff_lines.append(f"  errorDelta: {'+' if delta > 0 else ''}{delta}")
             parts.append("Error Diff:\n" + "\n".join(diff_lines))
 
     # Error impact: UI consequences assessment
     error_impact = response_data.get("errorImpact")
-    if error_impact:
+    if isinstance(error_impact, dict) and error_impact:
         impact_lines: list[str] = []
         error_info = error_impact.get("error", {})
-        if error_info:
+        if isinstance(error_info, dict) and error_info:
             impact_lines.append(
-                f"  error: [{error_info.get('severity', '?')}] {error_info.get('message', '?')}"
+                f"  error: [{fmt(error_info.get('severity', '?'))}] "
+                f"{fmt(error_info.get('message', '?'))}"
             )
         recovery = error_impact.get("recoveryStatus")
         if recovery:
-            impact_lines.append(f"  recoveryStatus: {recovery}")
+            impact_lines.append(f"  recoveryStatus: {fmt(recovery)}")
         consequences = error_impact.get("uiConsequences", {})
-        if consequences:
+        if isinstance(consequences, dict) and consequences:
             if consequences.get("renderBlocked"):
                 impact_lines.append("  RENDER BLOCKED (component tree crashed)")
             if consequences.get("errorBoundaryTriggered"):
                 impact_lines.append("  Error boundary triggered")
             removed = consequences.get("elementsRemoved", [])
-            if removed:
-                impact_lines.append(f"  elementsRemoved: {removed[:10]}")
+            if isinstance(removed, list) and removed:
+                impact_lines.append(f"  elementsRemoved: {fmt(removed[:10])}")
             added = consequences.get("elementsAdded", [])
-            if added:
-                impact_lines.append(f"  elementsAdded: {added[:10]}")
+            if isinstance(added, list) and added:
+                impact_lines.append(f"  elementsAdded: {fmt(added[:10])}")
             disabled = consequences.get("elementsDisabled", [])
-            if disabled:
-                impact_lines.append(f"  elementsDisabled: {disabled[:10]}")
+            if isinstance(disabled, list) and disabled:
+                impact_lines.append(f"  elementsDisabled: {fmt(disabled[:10])}")
             nav = consequences.get("navigationTriggered")
             if nav:
-                impact_lines.append(f"  navigationTriggered: {nav}")
+                impact_lines.append(f"  navigationTriggered: {fmt(nav)}")
         if impact_lines:
             parts.append("Error Impact:\n" + "\n".join(impact_lines))
 
@@ -7831,7 +7882,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
                 return _error_result(response)
             msg = f"Executed action '{action}' on element: {element_id}"
             msg += _result_block(_as_dict(response.data).get("result"))
-            msg += format_action_error_info(response.data)
+            msg += format_action_error_info(response.data, bounded=True)
             return [types.TextContent(type="text", text=msg)]
 
         elif name == "sdk_control_batch":

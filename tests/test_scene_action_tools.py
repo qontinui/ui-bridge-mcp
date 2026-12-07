@@ -2459,3 +2459,221 @@ def test_the_reports_scope_is_stated_where_the_bounds_are() -> None:
     source = inspect.getsource(server_mod)
     assert "Scope of that property, stated exactly" in source
     assert "nor the 17 per-verb tools" in source
+
+
+# =============================================================================
+# Ids that cannot be sent, results too deep to print, malformed error diffs
+# =============================================================================
+
+LONE = chr(0xD800)
+GATED_IDS = [
+    pytest.param(
+        "sdk_component_action",
+        {"component_id": LONE, "action_id": "pick"},
+        "component_id",
+        id="a component id",
+    ),
+    pytest.param(
+        "sdk_component_action",
+        {"component_id": "scene:main", "action_id": LONE},
+        "action_id",
+        id="an action id",
+    ),
+    pytest.param(
+        "sdk_component_action",
+        {"component_id": "scene:main", "action_id": "pick", "app_id": LONE},
+        "app_id",
+        id="an app id",
+    ),
+    pytest.param(
+        "sdk_element_action",
+        {"element_id": LONE, "action": "click"},
+        "element_id",
+        id="an element id",
+    ),
+]
+
+
+@pytest.mark.parametrize(("name", "arguments", "argument"), GATED_IDS)
+def test_an_id_that_is_not_text_is_refused_unsent_and_names_its_argument(
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    arguments: dict[str, Any],
+    argument: str,
+) -> None:
+    """A lone surrogate does not encode to UTF-8; quote() would raise on it."""
+    runner = answering(monkeypatch)
+    is_error, message = dispatch(name, arguments)
+    assert is_error is True
+    assert message.startswith(f"{argument} holds a lone surrogate")
+    assert "Nothing was sent" in message
+    assert runner.requests == []
+
+
+@pytest.mark.parametrize("value", [5, None, ["a"], {"a": 1}])
+def test_an_id_that_is_not_a_string_is_refused_by_the_gate(value: Any) -> None:
+    problem = server_mod._route_id_problem("component_id", value)
+    assert problem == (
+        f"component_id must be a string, got {type(value).__name__}. Nothing was sent."
+    )
+
+
+def nested(depth: int) -> str:
+    return "[" * depth + "]" * depth
+
+
+def served_text(body: str) -> httpx.Response:
+    return httpx.Response(
+        200, content=body.encode(), headers={"content-type": "application/json"}
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "arguments", "route", "wrap"),
+    [
+        pytest.param(
+            "sdk_component_action",
+            {"component_id": "scene:main", "action_id": "time.freeze"},
+            FREEZE,
+            '{{"success":true,"data":{{"success":true,"durationMs":1,"result":{}}}}}',
+            id="a component action",
+        ),
+        pytest.param(
+            "sdk_element_action",
+            {"element_id": CUBE, "action": "spin"},
+            CUBE_ACTION,
+            '{{"success":true,"data":{{"success":true,"result":{}}}}}',
+            id="an element action",
+        ),
+    ],
+)
+def test_a_result_nested_two_thousand_deep_still_reads_as_a_success(
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    arguments: dict[str, Any],
+    route: str,
+    wrap: str,
+) -> None:
+    """The indented encoder fails near 990 levels; the action still ran."""
+    answering(monkeypatch, {route: served_text(wrap.format(nested(2000)))})
+    result = call(name, arguments)
+    assert result.isError is False
+    assert "Result:" in text(result)
+    assert "maximum recursion" not in text(result)
+
+
+def test_a_result_too_deep_for_any_encoder_says_how_deep() -> None:
+    deep: Any = []
+    for _ in range(10000):
+        deep = [deep]
+    shown = server_mod._json_text(deep, indent=2)
+    assert shown == "[result nested 10001 levels deep: too deeply nested to show]"
+    assert "\n" not in server_mod._result_block(deep)[len("\nResult:\n") :]
+
+
+def test_a_result_that_only_the_compact_form_can_print_is_printed_compact() -> None:
+    deep: Any = []
+    for _ in range(1500):
+        deep = [deep]
+    assert server_mod._json_text(deep, indent=2) == "[" * 1501 + "]" * 1501
+
+
+MALFORMED_DIFFS = [
+    pytest.param({"errorDiff": "oops"}, id="an errorDiff that is a string"),
+    pytest.param({"errorImpact": "oops"}, id="an errorImpact that is a string"),
+    pytest.param({"errorDiff": [1]}, id="an errorDiff that is a list"),
+    pytest.param({"errorDiff": {"newErrors": "x"}}, id="newErrors a string"),
+    pytest.param({"errorDiff": {"newErrors": ["x"]}}, id="a newError a string"),
+    pytest.param(
+        {"errorDiff": {"resolvedErrors": ["x"], "errorDelta": "many"}},
+        id="a resolved error a string",
+    ),
+    pytest.param(
+        {"errorDiff": {"newErrors": [{"event": "e", "severity": "high"}]}},
+        id="an event a string",
+    ),
+    pytest.param({"errorImpact": {"uiConsequences": "x"}}, id="consequences a string"),
+    pytest.param({"errorImpact": {"error": "x"}}, id="an impact error a string"),
+]
+
+
+@pytest.mark.parametrize("extra", MALFORMED_DIFFS)
+@pytest.mark.parametrize("shape", [bare, ok], ids=["a bare answer", "an envelope"])
+@pytest.mark.parametrize(
+    ("name", "arguments", "route", "head"),
+    [
+        pytest.param(
+            "sdk_click", {"element_id": CUBE}, CUBE_ACTION, "Clicked element", id="sdk_click"
+        ),
+        pytest.param(
+            "sdk_element_action",
+            {"element_id": CUBE, "action": "spin"},
+            CUBE_ACTION,
+            "Executed action",
+            id="sdk_element_action",
+        ),
+    ],
+)
+def test_a_succeeded_action_with_a_malformed_error_diff_still_reads_as_one(
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    arguments: dict[str, Any],
+    route: str,
+    head: str,
+    shape: Any,
+    extra: dict[str, Any],
+) -> None:
+    answering(monkeypatch, {route: shape({"success": True, **extra})})
+    result = call(name, arguments)
+    assert result.isError is False
+    assert text(result).startswith(head)
+    assert "Error:" not in text(result)
+
+
+def test_the_older_renderer_keeps_its_output_for_a_well_formed_diff() -> None:
+    data = {
+        "errorDiff": {
+            "newErrors": [
+                {"severity": "high", "reason": "r", "event": {"message": "m"}}
+            ],
+            "resolvedErrors": [{"event": {"args": ["old"]}}],
+            "errorDelta": 1,
+        },
+        "errorImpact": {
+            "error": {"severity": "high", "message": "boom"},
+            "recoveryStatus": "ok",
+            "uiConsequences": {"renderBlocked": True, "elementsRemoved": ["a"]},
+        },
+    }
+    assert server_mod.format_action_error_info(data) == (
+        "\n\nError Diff:\n  NEW (1):\n    [high] m\n           reason: r\n"
+        "  RESOLVED (1):\n    old\n  errorDelta: +1"
+        "\n\nError Impact:\n  error: [high] boom\n  recoveryStatus: ok\n"
+        "  RENDER BLOCKED (component tree crashed)\n  elementsRemoved: ['a']"
+    )
+
+
+def test_the_new_tools_error_diff_text_is_bounded_and_on_one_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    diff = {
+        "newErrors": [
+            {
+                "severity": "e\nforged line",
+                "reason": "R" * 5000 + "\nLine two of reason",
+                "event": {"message": "m"},
+            }
+        ],
+        "resolvedErrors": [],
+        "errorDelta": 1,
+    }
+    answering(monkeypatch, {CUBE_ACTION: ok(acted({"a": 1}, errorDiff=diff))})
+    result = call("sdk_element_action", {"element_id": CUBE, "action": "spin"})
+    answer = text(result)
+    assert result.isError is False
+    assert "forged line" in answer and "Line two of reason" not in answer
+    assert [line for line in answer.split("\n") if line.startswith("           reason")] == [
+        "           reason: " + "R" * 299 + "…"
+    ]
+    assert "\nforged line" not in answer
+    assert len(answer) < 1000
