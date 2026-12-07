@@ -213,25 +213,35 @@ def _execute_with_diff_timeout(request: dict[str, Any]) -> float:
 
 
 def _finite_ms(value: Any) -> float | None:
-    """``value`` as milliseconds when it is a finite, non-negative number."""
-    if (
-        isinstance(value, int | float)
-        and not isinstance(value, bool)
-        and math.isfinite(value)
-        and value >= 0
-    ):
-        return float(value)
-    return None
+    """``value`` as milliseconds when it is a finite, non-negative number.
+
+    Everything else is ``None``, an absent value, and never an exception: a bool
+    is not a number here, NaN and the infinities are not finite, and an integer
+    too large for a float (JSON bounds a number's digits by nothing) cannot be a
+    duration.
+    """
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        return None
+    try:
+        milliseconds = float(value)
+    except OverflowError:
+        return None
+    return milliseconds if math.isfinite(milliseconds) and milliseconds >= 0 else None
 
 
 def _component_action_timeout(timeout_ms: Any) -> float:
-    """An HTTP timeout that outlasts the action's own ``timeoutMs``.
+    """An HTTP read timeout sized by the action's own ``timeoutMs``.
 
-    The app abandons an action that overruns ``timeoutMs`` and answers with a
-    timeout failure of its own. A shorter HTTP timeout here would cut that
-    answer off and report a transport failure while the app was still waiting.
-    No ``timeoutMs`` means the action has no timeout of its own, and the
-    default applies.
+    The wait is ``timeoutMs`` plus slack and never under the default, so a call
+    the runner would still answer is not cut off here. It does not promise that
+    the app's own answer arrives: the runner gives up on every call to an app
+    after 30 seconds, whatever ``timeoutMs`` says (``HTTP_DISPATCH_TIMEOUT`` in
+    the runner's ``app_dispatch.rs``, ``DEFAULT_COMMAND_TIMEOUT`` in
+    ``command_relay.rs``). Past that the reply is the runner's own timeout
+    error, not the app's, and the action's outcome is UNKNOWN: the app may still
+    be running it. No ``timeoutMs`` means the action has no timeout of its own,
+    and the default applies. A value that is not a finite, non-negative number
+    is ignored, not coerced.
     """
     action_ms = _finite_ms(timeout_ms)
     if action_ms is None:
@@ -240,21 +250,31 @@ def _component_action_timeout(timeout_ms: Any) -> float:
 
 
 def _control_batch_timeout(steps: list[dict[str, Any]]) -> float:
-    """An HTTP timeout that outlasts the time a batch plans to spend.
+    """An HTTP read timeout sized by the time a batch plans to spend.
 
     The app runs a batch's steps one after another inside one request, so the
     request can last as long as the steps may take: each ``wait`` step's ``ms``
     (the app's own grammar bounds the total, ``MAX_BATCH_TOTAL_WAIT_MS``) and
     each ``componentAction`` step's ``timeoutMs``, the longest the app lets that
-    action run. A shorter HTTP timeout would cut the answer off and report a
-    transport failure while the app was still running the batch.
+    action run. The wait is that plan plus slack and never under the default, so
+    a call the runner would still answer is not cut off here.
+
+    It does not promise that the batch's own answer arrives. The runner gives up
+    on every call to an app after 30 seconds, whatever the plan says
+    (``HTTP_DISPATCH_TIMEOUT`` in the runner's ``app_dispatch.rs``,
+    ``DEFAULT_COMMAND_TIMEOUT`` in ``command_relay.rs``). A batch that plans
+    more than that gets the runner's own timeout error, not the app's answer,
+    while the app may keep running the rest of it: which steps ran, and what
+    they did, is UNKNOWN. The plan has no upper bound here either; the runner's
+    is the one that counts.
 
     ``timeoutMs`` counts at the step's top level only, where the app reads it as
     the step's own timeout; one inside ``params`` is a param the action sees. A
     step with no ``timeoutMs`` adds nothing: it runs under the app's own default,
     which the default HTTP timeout already covers, as an ``action`` step does. A
     value that is not a finite, non-negative number (a string, a bool, a
-    negative, NaN) is ignored, not coerced, as a wait's ``ms`` is.
+    negative, NaN, an integer past a float's range) is ignored, not coerced, as
+    a wait's ``ms`` is.
     """
     planned_ms = 0.0
     for step in steps:
