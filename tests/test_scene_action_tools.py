@@ -231,18 +231,55 @@ def test_an_answer_with_no_verdict_inside_the_envelope_is_unknown(
     )
 
 
-def test_an_unknown_action_carries_the_canonical_code(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The executor's refusal has no top-level ``code``; its ``UB-*`` is in ``failureDetails``."""
-    unknown = {
-        "success": False,
-        "error": "Action not found: spin",
-        "failureDetails": {"errorCode": "UB-UNSUPPORTED-ACTION"},
-        "durationMs": 0.5,
-        "timestamp": 1_765_000_000_000,
+# The executor's refusal of an action it does not know: no top-level ``code``;
+# the canonical ``UB-*`` is in ``failureDetails``.
+UNKNOWN_ACTION = {
+    "success": False,
+    "error": "Action not found: spin",
+    "failureDetails": {"errorCode": "UB-UNSUPPORTED-ACTION"},
+    "durationMs": 0.5,
+    "timestamp": 1_765_000_000_000,
+}
+
+
+def bare(outcome: dict[str, Any]) -> dict[str, Any]:
+    """A WebSocket app's outcome as a runner forwards it today: no envelope at all."""
+    return outcome
+
+
+def ws_envelope(outcome: dict[str, Any]) -> dict[str, Any]:
+    """A WebSocket app's outcome as qontinui-runner#3479 answers it.
+
+    Taken from the PR's ``ws_result_envelope`` (open when this was written, so
+    the shape may move): ``data`` is the app's whole reply, ``success`` is the
+    reply's own boolean, and a FAILED reply has only ``error``, ``code`` and
+    ``errorCode`` copied up beside them. Anything else it carries, such as the
+    executor's ``failureDetails``, stays inside ``data``.
+    """
+    envelope: dict[str, Any] = {
+        "success": outcome.get("success") is not False,
+        "data": outcome,
     }
-    answering(monkeypatch, {f"{COMPONENT}/spin": ok(unknown)})
+    if outcome.get("success") is False:
+        for key in ("error", "code", "errorCode"):
+            if key in outcome:
+                envelope[key] = outcome[key]
+    return envelope
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        pytest.param(bare, id="a bare WebSocket answer, as a runner forwards it today"),
+        pytest.param(ok, id="an HTTP app's success envelope around the refusal"),
+        pytest.param(ws_envelope, id="qontinui-runner#3479's envelope"),
+    ],
+)
+def test_an_unknown_action_carries_the_canonical_code(
+    monkeypatch: pytest.MonkeyPatch, shape: Any
+) -> None:
+    """The same refusal reads the same code however the runner carried it."""
+    answering(monkeypatch, {f"{COMPONENT}/spin": shape(UNKNOWN_ACTION)})
     result = call(
         "sdk_component_action", {"component_id": "scene:main", "action_id": "spin"}
     )
@@ -251,6 +288,50 @@ def test_an_unknown_action_carries_the_canonical_code(
         text(result)
         == "Error: [code=UB-UNSUPPORTED-ACTION status=200] Action not found: spin"
     )
+
+
+def test_a_code_the_3479_envelope_lifts_wins_over_the_one_inside_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The envelope's own top-level code is read first; ``data`` is the fallback.
+
+    Here the two name different codes: the one a runner lifted beside the error,
+    and the executor's own inside the reply it wrapped.
+    """
+    envelope = {**ws_envelope(UNKNOWN_ACTION), "code": "E404"}
+    answering(monkeypatch, {f"{COMPONENT}/spin": envelope})
+    result = call(
+        "sdk_component_action", {"component_id": "scene:main", "action_id": "spin"}
+    )
+    assert text(result) == "Error: [code=E404 status=200] Action not found: spin"
+
+
+def test_a_failed_batch_over_the_3479_envelope_keeps_its_steps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``data`` is the whole batch there, so the steps that ran are still readable."""
+    results = [
+        step_result(
+            0,
+            "componentAction",
+            False,
+            UNKNOWN_ACTION,
+            label="spin",
+            error="Action not found: spin",
+            code="UB-UNSUPPORTED-ACTION",
+        )
+    ]
+    summary = "controlBatch: 1 of 2 steps failed; 1 skipped after it (stop_on_error)"
+    failed = batch_body(results, 2, error=summary, code="UB-UNSUPPORTED-ACTION")
+    answering(monkeypatch, {BATCH: ws_envelope(failed)})
+    result = call("sdk_control_batch", {"steps": [{"type": "snapshot"}] * 2})
+    assert result.isError is True
+    assert text(result).splitlines()[:3] == [
+        f"Error: [code=UB-UNSUPPORTED-ACTION status=200] {summary}",
+        "Batch FAILED: 1 of 2 steps ran (0 succeeded, 1 failed, 1 not run) in 41ms.",
+        '  [0] componentAction "spin" FAILED: [code=UB-UNSUPPORTED-ACTION] '
+        "Action not found: spin (3ms)",
+    ]
 
 
 def test_the_handlers_own_code_wins_over_the_canonical_one() -> None:
