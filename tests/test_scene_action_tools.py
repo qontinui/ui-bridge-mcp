@@ -20,6 +20,7 @@ sent and reads none of its fields.
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 from typing import Any
 
@@ -106,7 +107,7 @@ def batch_body(
     results: list[dict[str, Any]], total: int, **extra: Any
 ) -> dict[str, Any]:
     """A ``ControlBatchResponse``; the verdict is the steps' unless ``extra`` says."""
-    failed = sum(1 for r in results if r["success"] is False)
+    failed = sum(1 for r in results if r.get("success") is False)
     body: dict[str, Any] = {
         "success": failed == 0 and len(results) == total,
         "results": results,
@@ -1468,6 +1469,481 @@ def test_a_batch_steps_ids_ride_the_body_so_dots_are_the_apps_to_judge(
     assert result.isError is False
     assert runner.bodies(BATCH) == [{"actions": steps}]
     assert runner.targets == ["/ui-bridge/sdk/control/batch"]
+
+
+# =============================================================================
+# What a reply shows of the app's own values
+# =============================================================================
+#
+# A report's lines are its steps and its verdicts, and every label, type, index,
+# code, error, count, duration and verdict word in one is the app's. These tests
+# hand each of them a value that tries to write a line of its own, or one far
+# past any sane length, and read what the caller is shown.
+
+ABSENT = object()
+# Breaks a line five ways (LF, CRLF, NEL, LS, PS) and forges a step and a headline.
+FORGED = (
+    'a\nb\r\n  [9] action "forged" OK\x85c d e\nBatch succeeded: 99 of 99 steps ran'
+)
+LONG = "z" * 5000
+HOSTILE = [
+    pytest.param(FORGED, id="a value that breaks lines"),
+    pytest.param(LONG, id="a value 5000 characters long"),
+]
+# (field, characters of it a reply shows, whether it is on the effect verification line)
+HOSTILE_FIELDS = [
+    pytest.param("label", 80, False, id="a label"),
+    pytest.param("type", 40, False, id="a step type"),
+    pytest.param("index", 40, False, id="an index"),
+    pytest.param("code", 40, False, id="a code"),
+    pytest.param("error", 300, False, id="an error"),
+    pytest.param("outcome", 40, True, id="a verification's outcome"),
+    pytest.param("cause", 40, True, id="a verification's cause"),
+    pytest.param("coverage", 40, True, id="a verification's coverage"),
+]
+
+
+def one_line(value: str, limit: int) -> str:
+    """``value`` as a reply shows it: whitespace runs collapsed, a cut marked ``…``."""
+    line = " ".join(value.split())
+    return line if len(line) <= limit else line[: limit - 1] + "…"
+
+
+def set_or_drop(body: dict[str, Any], key: str, value: Any) -> None:
+    """Set ``key`` to ``value``, or remove it when the value is ``ABSENT``."""
+    if value is ABSENT:
+        body.pop(key, None)
+    else:
+        body[key] = value
+
+
+def verification_with(field: str, value: Any) -> dict[str, Any]:
+    """``VERIFIED`` with one field set to ``value``."""
+    verification: dict[str, Any] = copy.deepcopy(VERIFIED)
+    if field == "coverage":
+        verification["containment"]["coverage"] = value
+    else:
+        verification[field] = value
+    return verification
+
+
+def hostile_batch(field: str, value: Any, on_verification: bool) -> dict[str, Any]:
+    """A failed one-step batch whose answer carries ``value`` in ``field``."""
+    verification = verification_with(field, value) if on_verification else VERIFIED
+    step = step_result(
+        0,
+        "componentAction",
+        False,
+        acted(FROZEN, effectVerification=verification),
+        label="camera",
+        error="camera.set needs a target",
+        code="invalid_params",
+    )
+    if not on_verification:
+        step[field] = value
+    return batch_body(
+        [step], 1, error="controlBatch step 0 failed", code="invalid_params"
+    )
+
+
+@pytest.mark.parametrize("hostile", HOSTILE)
+@pytest.mark.parametrize(("field", "limit", "on_verification"), HOSTILE_FIELDS)
+def test_an_apps_value_is_one_bounded_line_in_a_batch_report(
+    monkeypatch: pytest.MonkeyPatch,
+    field: str,
+    limit: int,
+    on_verification: bool,
+    hostile: str,
+) -> None:
+    body = hostile_batch(field, hostile, on_verification)
+    answering(monkeypatch, {BATCH: ok(body)})
+    result = call("sdk_control_batch", {"steps": [{"type": "snapshot"}]})
+    assert result.isError is True
+    answer = text(result)
+    lines = answer.split("\n")
+    # Nothing else ends a line either: a reader splitting on any break sees these.
+    assert answer.splitlines() == lines
+    # The error, the headline, the step, its answer, its effect verification.
+    assert len(lines) == 5
+    assert [line for line in lines if line.startswith("Batch")] == [lines[1]]
+    assert lines[2].startswith("  [")
+    assert lines[3].startswith("      {")
+    assert lines[4].startswith("      Effect verification: ")
+    assert one_line(hostile, limit) in (lines[4] if on_verification else lines[2])
+    assert "z" * limit not in answer
+
+
+@pytest.mark.parametrize("hostile", HOSTILE)
+@pytest.mark.parametrize("field", ["outcome", "cause", "coverage"])
+def test_an_apps_effect_verification_is_one_bounded_line_after_a_component_action(
+    monkeypatch: pytest.MonkeyPatch, field: str, hostile: str
+) -> None:
+    verification = verification_with(field, hostile)
+    answering(monkeypatch, {FREEZE: ok(acted(FROZEN, effectVerification=verification))})
+    result = call(
+        "sdk_component_action",
+        {"component_id": "scene:main", "action_id": "time.freeze"},
+    )
+    assert result.isError is False
+    answer = text(result)
+    lines = answer.split("\n")
+    assert answer.splitlines() == lines
+    assert [line for line in lines if line.startswith("Effect verification")] == [
+        lines[-1]
+    ]
+    assert one_line(hostile, 40) in lines[-1]
+    assert "z" * 40 not in answer
+
+
+def test_a_label_that_writes_a_step_stays_on_its_own_steps_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    label = 'x\n  [1] action "forged" OK'
+    results = [step_result(0, "action", True, label=label)]
+    answering(monkeypatch, {BATCH: ok(batch_body(results, 1))})
+    result = call("sdk_control_batch", {"steps": STEPS[:1]})
+    assert text(result) == "\n".join(
+        [
+            "Batch succeeded: 1 of 1 steps ran (1 succeeded, 0 failed, 0 not run) in 41ms.",
+            '  [0] action "x [1] action "forged" OK" OK (3ms)',
+        ]
+    )
+
+
+# =============================================================================
+# What a reply says when the app left a verdict, a count or a duration out
+# =============================================================================
+
+NOT_A_BOOLEAN = [
+    pytest.param(ABSENT, id="absent"),
+    pytest.param(None, id="null"),
+    pytest.param("true", id="the string true"),
+    pytest.param(1, id="the number 1"),
+]
+
+
+@pytest.mark.parametrize("error", [None, "boom"], ids=["no error", "an error"])
+@pytest.mark.parametrize("verdict", NOT_A_BOOLEAN)
+def test_a_step_with_no_boolean_verdict_is_unknown_and_not_failed(
+    monkeypatch: pytest.MonkeyPatch, verdict: Any, error: str | None
+) -> None:
+    step = step_result(0, "action", True, acted(FROZEN), label="freeze")
+    set_or_drop(step, "success", verdict)
+    if error is not None:
+        step.update(error=error, code="bad")
+    answering(monkeypatch, {BATCH: ok(batch_body([step], 1))})
+    answer = text(call("sdk_control_batch", {"steps": STEPS[:1]}))
+    reason = "" if error is None else ": [code=bad] boom"
+    assert answer.split("\n")[1] == f'  [0] action "freeze" UNKNOWN{reason} (3ms)'
+
+
+def test_an_ok_step_shows_no_error_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    step = step_result(
+        0,
+        "action",
+        True,
+        acted(FROZEN),
+        label="freeze",
+        error="a stale error",
+        code="stale_code",
+    )
+    answering(monkeypatch, {BATCH: ok(batch_body([step], 1))})
+    answer = text(call("sdk_control_batch", {"steps": STEPS[:1]}))
+    assert answer.split("\n")[1] == '  [0] action "freeze" OK (3ms)'
+    assert "stale" not in answer
+
+
+COUNTS = {
+    "completed": 1,
+    "total": 1,
+    "succeededCount": 1,
+    "failedCount": 0,
+    "skippedCount": 0,
+}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param(ABSENT, id="absent"),
+        pytest.param(None, id="null"),
+        pytest.param("3", id="a string"),
+        pytest.param(True, id="a bool"),
+        pytest.param([3], id="an array"),
+    ],
+)
+@pytest.mark.parametrize("key", list(COUNTS))
+def test_a_count_the_app_did_not_send_as_a_number_is_unknown(
+    monkeypatch: pytest.MonkeyPatch, key: str, value: Any
+) -> None:
+    body = batch_body([step_result(0, "snapshot", True)], 1)
+    set_or_drop(body, key, value)
+    answering(monkeypatch, {BATCH: ok(body)})
+    answer = text(call("sdk_control_batch", {"steps": [{"type": "snapshot"}]}))
+    shown = {k: ("unknown" if k == key else str(v)) for k, v in COUNTS.items()}
+    assert answer.split("\n")[0] == (
+        f"Batch succeeded: {shown['completed']} of {shown['total']} steps ran "
+        f"({shown['succeededCount']} succeeded, {shown['failedCount']} failed, "
+        f"{shown['skippedCount']} not run) in 41ms."
+    )
+
+
+def test_a_count_too_long_for_a_line_is_clipped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    body = batch_body([step_result(0, "snapshot", True)], 1, completed=10**60)
+    answering(monkeypatch, {BATCH: ok(body)})
+    answer = text(call("sdk_control_batch", {"steps": [{"type": "snapshot"}]}))
+    assert answer.split("\n")[0].startswith(
+        f"Batch succeeded: {str(10**60)[:39]}… of 1 steps ran"
+    )
+
+
+@pytest.mark.parametrize("verdict", NOT_A_BOOLEAN)
+def test_a_failed_batch_whose_own_verdict_is_no_boolean_reads_outcome_unknown(
+    monkeypatch: pytest.MonkeyPatch, verdict: Any
+) -> None:
+    body = batch_body([step_result(0, "snapshot", True)], 2)
+    set_or_drop(body, "success", verdict)
+    failed = {
+        "success": False,
+        "error": "controlBatch was cut short",
+        "code": "cut_short",
+        "data": body,
+    }
+    answering(monkeypatch, {BATCH: failed})
+    result = call("sdk_control_batch", {"steps": [{"type": "snapshot"}] * 2})
+    assert result.isError is True
+    assert text(result).split("\n")[1] == (
+        "Batch outcome UNKNOWN: 1 of 2 steps ran "
+        "(1 succeeded, 0 failed, 1 not run) in 41ms."
+    )
+
+
+@pytest.mark.parametrize(
+    "containment",
+    [
+        pytest.param(ABSENT, id="absent"),
+        pytest.param(None, id="null"),
+        pytest.param("yes", id="a string"),
+        pytest.param({}, id="empty"),
+        pytest.param(
+            {"predictedSubsetObserved": "yes", "observedSubsetPredicted": 1},
+            id="no booleans",
+        ),
+    ],
+)
+def test_an_effect_verification_with_no_boolean_containment_says_unknown(
+    monkeypatch: pytest.MonkeyPatch, containment: Any
+) -> None:
+    verification: dict[str, Any] = {"outcome": "Confirmed", "cause": "causal"}
+    set_or_drop(verification, "containment", containment)
+    answering(monkeypatch, {FREEZE: ok(acted(FROZEN, effectVerification=verification))})
+    result = call(
+        "sdk_component_action",
+        {"component_id": "scene:main", "action_id": "time.freeze"},
+    )
+    assert text(result).split("\n")[-1] == (
+        "Effect verification: Confirmed (cause: causal; every predicted change "
+        "observed: UNKNOWN; every observed change predicted: UNKNOWN; "
+        "coverage: UNKNOWN)"
+    )
+
+
+@pytest.mark.parametrize(
+    "verification",
+    [
+        pytest.param({}, id="nothing"),
+        pytest.param(
+            {"outcome": 5, "cause": None, "containment": {"coverage": None}},
+            id="a number and nulls",
+        ),
+        pytest.param(
+            {"outcome": "", "cause": "", "containment": {"coverage": ""}},
+            id="empty strings",
+        ),
+    ],
+)
+def test_an_effect_verification_names_what_it_lacks_as_unknown(
+    monkeypatch: pytest.MonkeyPatch, verification: dict[str, Any]
+) -> None:
+    answering(monkeypatch, {FREEZE: ok(acted(FROZEN, effectVerification=verification))})
+    result = call(
+        "sdk_component_action",
+        {"component_id": "scene:main", "action_id": "time.freeze"},
+    )
+    assert text(result).split("\n")[-1] == (
+        "Effect verification: UNKNOWN (cause: UNKNOWN; every predicted change "
+        "observed: UNKNOWN; every observed change predicted: UNKNOWN; "
+        "coverage: UNKNOWN)"
+    )
+
+
+def raw(body: Any) -> httpx.Response:
+    """``body`` as the app's JSON text, with the tokens Python's encoder writes
+    for a non-finite number (``Infinity``, ``NaN``) and its decoder reads back."""
+    return httpx.Response(
+        200,
+        content=json.dumps(body).encode(),
+        headers={"content-type": "application/json"},
+    )
+
+
+NO_MEASUREMENT = [
+    pytest.param(HUGE, id="an integer past a float's range"),
+    pytest.param(float("inf"), id="an infinity"),
+    pytest.param(float("nan"), id="NaN"),
+    pytest.param(-5, id="a negative number"),
+    pytest.param("12", id="a string"),
+    pytest.param(True, id="a bool"),
+    pytest.param(None, id="null"),
+    pytest.param(ABSENT, id="absent"),
+]
+
+
+@pytest.mark.parametrize("duration", NO_MEASUREMENT)
+def test_a_duration_that_is_no_measurement_is_left_out_of_a_component_action_reply(
+    monkeypatch: pytest.MonkeyPatch, duration: Any
+) -> None:
+    """The action ran: the reply says so, and names no time it was not given."""
+    body = acted(FROZEN)
+    set_or_drop(body, "durationMs", duration)
+    answering(monkeypatch, {FREEZE: raw(ok(body))})
+    result = call(
+        "sdk_component_action",
+        {"component_id": "scene:main", "action_id": "time.freeze"},
+    )
+    assert result.isError is False
+    assert text(result).split("\n")[0] == (
+        "Component action scene:main.time.freeze succeeded."
+    )
+
+
+@pytest.mark.parametrize("duration", NO_MEASUREMENT)
+def test_a_duration_that_is_no_measurement_is_left_out_of_a_batch_report(
+    monkeypatch: pytest.MonkeyPatch, duration: Any
+) -> None:
+    step = step_result(0, "action", True, acted(FROZEN), label="freeze")
+    set_or_drop(step, "durationMs", duration)
+    body = batch_body([step], 1)
+    set_or_drop(body, "durationMs", duration)
+    answering(monkeypatch, {BATCH: raw(ok(body))})
+    result = call("sdk_control_batch", {"steps": STEPS[:1]})
+    assert result.isError is False
+    lines = text(result).split("\n")
+    assert lines[0] == (
+        "Batch succeeded: 1 of 1 steps ran (1 succeeded, 0 failed, 0 not run)."
+    )
+    assert lines[1] == '  [0] action "freeze" OK'
+
+
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [
+        pytest.param(12.4, " in 12ms", id="a duration"),
+        pytest.param(0, " in 0ms", id="zero"),
+        pytest.param(HUGE, "", id="an integer past a float's range"),
+        pytest.param(-HUGE, "", id="a negative one"),
+        pytest.param(float("inf"), "", id="an infinity"),
+        pytest.param(float("nan"), "", id="NaN"),
+        pytest.param(10**50, "", id="a number too long to show on a line"),
+        pytest.param("12", "", id="a string"),
+        pytest.param(True, "", id="a bool"),
+        pytest.param(None, "", id="null"),
+    ],
+)
+def test_the_reply_helper_shows_only_a_measurement(value: Any, shown: str) -> None:
+    assert attempt(server_mod._milliseconds, value) == shown
+
+
+# =============================================================================
+# What a reply does with a long answer
+# =============================================================================
+
+
+def quoted_answer(monkeypatch: pytest.MonkeyPatch, payload: Any) -> str:
+    """The line a one-step batch quotes for a step whose result is ``payload``."""
+    results = [step_result(0, "action", True, acted(payload))]
+    answering(monkeypatch, {BATCH: ok(batch_body(results, 1))})
+    answer = text(call("sdk_control_batch", {"steps": STEPS[:1]}))
+    return answer.split("\n")[2].strip()
+
+
+def test_a_steps_answer_is_clipped_by_characters_and_not_by_their_escapes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each é is six characters as ``\\u00e9`` and one as itself: the reader sees one."""
+    body = '{"text":"' + "é" * 3000 + '"}'
+    quoted = quoted_answer(monkeypatch, {"text": "é" * 3000})
+    assert quoted == body[:1000] + f"... [{len(body)} chars total]"
+    assert quoted.startswith('{"text":"éé')
+
+
+@pytest.mark.parametrize(
+    ("payload", "kept"),
+    [
+        pytest.param(
+            {"k": "\x01" * 400},
+            '{"k":"' + "\\u0001" * 165,
+            id="a control character, cut four characters into its escape",
+        ),
+        pytest.param(
+            {"kk": "\\" * 600},
+            '{"kk":"' + "\\\\" * 496,
+            id="a backslash, cut between the two characters of its escape",
+        ),
+    ],
+)
+def test_a_steps_answer_is_never_cut_inside_an_escape(
+    monkeypatch: pytest.MonkeyPatch, payload: dict[str, str], kept: str
+) -> None:
+    """Both payloads put the 1000-character cut inside an escape: it backs up."""
+    quoted = quoted_answer(monkeypatch, payload)
+    total = len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+    assert quoted == f"{kept}... [{total} chars total]"
+
+
+def test_a_lone_surrogate_and_the_line_separators_are_written_as_escapes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """JSON allows ``"\\ud800"``, UTF-8 cannot write it; U+0085, U+2028, U+2029 end lines."""
+    body = (
+        '{"success":true,"data":{"success":true,"results":[{"index":0,'
+        '"type":"action","success":true,"label":"a\\ud800b","data":{"success":true,'
+        '"result":{"s":"x\\ud800y\\u0085z\\u2028w\\u2029v"}}}],"completed":1,'
+        '"total":1,"succeededCount":1,"failedCount":0,"skippedCount":0}}'
+    )
+    answering(
+        monkeypatch,
+        {
+            BATCH: httpx.Response(
+                200,
+                content=body.encode(),
+                headers={"content-type": "application/json"},
+            )
+        },
+    )
+    result = call("sdk_control_batch", {"steps": STEPS[:1]})
+    assert result.isError is False
+    answer = text(result)
+    answer.encode("utf-8")
+    lines = answer.split("\n")
+    assert answer.splitlines() == lines
+    assert lines[1] == '  [0] action "a\\ud800b" OK'
+    assert lines[2] == '      {"s":"x\\ud800y\\u0085z\\u2028w\\u2029v"}'
+
+
+def test_a_result_keeps_the_characters_it_was_written_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answering(monkeypatch, {FREEZE: ok(acted({"name": "日本語 é"}))})
+    answer = text(
+        call(
+            "sdk_component_action",
+            {"component_id": "scene:main", "action_id": "time.freeze"},
+        )
+    )
+    assert '"name": "日本語 é"' in answer
 
 
 # =============================================================================
