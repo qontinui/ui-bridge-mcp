@@ -1031,7 +1031,7 @@ FAILURE_PATHS: list[FailurePath] = [
         setup=_fresh("baseline_store", BaselineStore),
     ),
     FailurePath(
-        "sdk_design_audit: heuristic_text",
+        "_sdk_design_audit: heuristic_text",
         "sdk_design_audit",
         {},
         {
@@ -1042,7 +1042,7 @@ FAILURE_PATHS: list[FailurePath] = [
         "Heuristic design audit",
     ),
     FailurePath(
-        "sdk_design_audit: Style audit did not run: a guide was provided but the "
+        "_sdk_design_audit: Style audit did not run: a guide was provided but the "
         "SDK ran heuristics; the guide audit did not run.\n{}",
         "sdk_design_audit",
         {"guide": {"name": "brand", "rules": []}},
@@ -1054,7 +1054,7 @@ FAILURE_PATHS: list[FailurePath] = [
         "Style audit did not run",
     ),
     FailurePath(
-        "sdk_design_audit: style_text",
+        "_sdk_design_audit: style_text",
         "sdk_design_audit",
         {},
         {
@@ -1070,7 +1070,7 @@ FAILURE_PATHS: list[FailurePath] = [
         "Style Audit: brand",
     ),
     FailurePath(
-        "sdk_design_audit: _style_audit_unknown(response.data)",
+        "_sdk_design_audit: _style_audit_unknown(response.data)",
         "sdk_design_audit",
         {},
         {
@@ -1081,7 +1081,7 @@ FAILURE_PATHS: list[FailurePath] = [
         "Style audit UNKNOWN",
     ),
     FailurePath(
-        "sdk_design_state_styles: State styles for {} UNKNOWN: the response carried "
+        "_sdk_design_state_styles: State styles for {} UNKNOWN: the response carried "
         "no per-state list; this transport cannot compute state styles.",
         "sdk_design_state_styles",
         {"element_id": "save"},
@@ -1128,7 +1128,7 @@ FAILURE_PATHS: list[FailurePath] = [
         "Find result UNKNOWN for 'Save button':",
     ),
     FailurePath(
-        "sdk_design_diff: Snapshot diff verdict UNKNOWN: whether the changes are "
+        "_sdk_design_diff: Snapshot diff verdict UNKNOWN: whether the changes are "
         "significant is not known. This is not 'No'.\n{}",
         "sdk_design_diff",
         {},

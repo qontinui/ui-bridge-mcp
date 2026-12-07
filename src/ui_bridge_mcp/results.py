@@ -80,3 +80,8 @@ def code_tag(code: Any) -> str:
 def is_number(value: Any) -> TypeGuard[int | float]:
     """``value`` is a JSON number (a bool is not)."""
     return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def count_or_unknown(value: Any) -> str:
+    """A count the producer sent, or ``unknown`` — never a defaulted zero."""
+    return str(value) if is_number(value) else "unknown"
