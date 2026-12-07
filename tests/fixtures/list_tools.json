@@ -1330,6 +1330,151 @@
   }
  },
  {
+  "name": "sdk_component_action",
+  "description": "Invoke a registered ACTION on a component in the SDK app.\n\nA component declares its own actions. A Scene Bridge scene (component\n`scene:<sceneId>`) answers camera.set, pick and readback. Its time actions\n(time.freeze, time.step, time.setWorldTime, time.resume) exist only in a\nnon-production build whose app opts into the ui-bridge-scene dev time controls;\non any other app they are an unknown action. The component_id is the ID the app\nregistered the component under (a Scene Bridge scene is `scene:<sceneId>`):\nthis server has no tool that lists components, so take it from the app. A\ncomponent or action the app does not know is refused.\n\nReturns the action's own answer: its result, its duration and, when\nverify_effect asked for it, the predicted-versus-observed effect verdict. A\nresult is quoted up to 4000 characters; a longer one is clipped with\nits real length, and the whole answer exists only in the app, so ask for less\nwith narrower params. A refused action is an error carrying the action's own\ncode (for example time_not_frozen). To run several actions in order as one\ncommand, use sdk_control_batch.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "component_id": {
+     "type": "string",
+     "minLength": 1,
+     "description": "The component's registered ID (a Scene Bridge scene is 'scene:<sceneId>')"
+    },
+    "action_id": {
+     "type": "string",
+     "minLength": 1,
+     "description": "The component action to run (e.g. 'camera.set')"
+    },
+    "params": {
+     "type": "object",
+     "description": "The action's params, e.g. {\"position\": [0, 2, 5], \"target\": [0, 0, 0]} for camera.set"
+    },
+    "verify_effect": {
+     "type": "boolean",
+     "description": "true: verify the action's predicted effect even where the app has verification off. false: skip it even where the action's own declaration would turn it on. Omitted: the app decides."
+    },
+    "timeout_ms": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "The action's own timeout in milliseconds: the app abandons the action when it elapses. Omitted: none. The runner gives up on any call to an app after 30 seconds whatever this says: an action still running then fails with a timeout error while the app may keep running it, so its outcome is UNKNOWN, not failed."
+    },
+    "app_id": {
+     "type": "string",
+     "minLength": 1,
+     "description": "Dispatch to this registered app instead of the active SDK connection"
+    }
+   },
+   "required": [
+    "component_id",
+    "action_id"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "sdk_element_action",
+  "description": "Run any action on an element in the SDK app by name.\n\nThe generic form of sdk_click, sdk_type and the other per-verb tools: the\naction is a standard verb (click, type, ...) or a custom action the element's\nentity declares. A Scene Bridge entity is the element\n'scene:<sceneId>:<entityId>'.\n\nReturns the action's own result, quoted up to 4000 characters (a longer\none is clipped with its real length; ask for less with narrower params).\nAccepts refs like @e1 from agent_mode snapshots.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "element_id": {
+     "type": "string",
+     "minLength": 1,
+     "description": "The element's registered ID or agent ref (@e1)"
+    },
+    "action": {
+     "type": "string",
+     "description": "The action to run: a standard verb or a custom action name"
+    },
+    "params": {
+     "type": "object",
+     "description": "The action's params, e.g. {\"text\": \"hello\"} for type"
+    }
+   },
+   "required": [
+    "element_id",
+    "action"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "sdk_control_batch",
+  "description": "Run an ordered batch of steps in the SDK app as one command.\n\nEach step is an action on an element, an action on a component, a wait, or a\nsnapshot. The batch runs in the app without a round trip per step and answers\nwith one entry per step that ran: its verdict, its timing and its own answer\n(an action's result, and its effect verification when one was asked for).\n\nWith stop_on_error (the default) the first failed step ends the batch, and the\nsteps after it are reported as not run. A failed batch is an error. It lists the\nsteps that ran only where the app's failed answer reaches this server whole, as\na WebSocket app's does. An HTTP app's failed batch arrives as its error alone,\nand the reply then says the per-step results are UNAVAILABLE: which steps ran,\nand whether any took effect, is UNKNOWN, so read the app's state before assuming\neither.\n\nA batch is ONE call to the app, and the runner gives up on any call to an app\nafter 30 seconds. The waits, and the time each componentAction step is given\n(its timeoutMs), count toward it. A batch still running then fails with a\ntimeout error while the app may keep running its steps, so their outcome is\nUNKNOWN, not failed: keep a batch's planned time well under 30 seconds.\n\nStep forms:\n  {\"type\": \"action\", \"id\": \"<elementId>\", \"request\": {\"action\": \"<action>\", \"params\": {...}}}\n  {\"type\": \"componentAction\", \"componentId\": \"<componentId>\", \"actionId\": \"<actionId>\", \"params\": {...}}\n  {\"type\": \"wait\", \"ms\": <milliseconds>}\n  {\"type\": \"snapshot\"}\nGive any step a \"label\" and it is echoed on its entry. Element ids are registered\nIDs (a Scene Bridge entity is 'scene:<sceneId>:<entityId>'); agent refs like @e1\nare not resolved inside steps.\n\nA componentAction step is sdk_component_action as one step. Beside componentId\nand actionId it takes that tool's request, all optional, under the app's own\nnames: params, verifyEffect (not verify_effect), timeoutMs (not timeout_ms) and\nrequestId. Its entry carries the action's own answer (result, effectVerification),\nand an action the app refuses fails the batch exactly as a failed action step\ndoes. A step runs in the tab its batch was sent to, so a componentAction step\nthat carries tabId or targetTabId as a key of its own, with any value, is\nrefused as that step and runs nothing.\n\nExample, a Scene Bridge flow as ONE call, on an app that opted into the dev time\ncontrols (see sdk_component_action): freeze the scene, set the camera, step one\nframe, then snapshot:\n  [{\"type\": \"componentAction\", \"componentId\": \"scene:main\", \"actionId\": \"time.freeze\"},\n   {\"type\": \"componentAction\", \"componentId\": \"scene:main\", \"actionId\": \"camera.set\",\n    \"params\": {\"position\": [0, 2, 5], \"target\": [0, 0, 0]}},\n   {\"type\": \"componentAction\", \"componentId\": \"scene:main\", \"actionId\": \"time.step\",\n    \"params\": {\"n\": 1}},\n   {\"type\": \"snapshot\"}]\n\nAn app whose ui-bridge predates the componentAction step refuses it as an\nunknown step, which is reported as a failed batch. Send those actions one at a\ntime with sdk_component_action instead.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "steps": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "type": {
+        "type": "string",
+        "description": "'action', 'componentAction', 'wait' or 'snapshot'"
+       },
+       "label": {
+        "type": "string",
+        "description": "Echoed on the step's entry"
+       },
+       "id": {
+        "type": "string",
+        "minLength": 1,
+        "description": "action step: the element's registered ID ('elementId' and 'element_id' are read too)"
+       },
+       "request": {
+        "type": "object",
+        "description": "action step: the action request, {\"action\": \"<action>\", \"params\": {...}}"
+       },
+       "ms": {
+        "type": "number",
+        "description": "wait step: milliseconds to wait (the app bounds a step and a whole batch to 60000; the runner gives up on the whole call after 30 seconds)"
+       },
+       "componentId": {
+        "type": "string",
+        "minLength": 1,
+        "description": "componentAction step: the component's registered ID (a Scene Bridge scene is 'scene:<sceneId>')"
+       },
+       "actionId": {
+        "type": "string",
+        "minLength": 1,
+        "description": "componentAction step: the component action to run (e.g. 'camera.set')"
+       },
+       "params": {
+        "type": "object",
+        "description": "componentAction step: the action's params"
+       },
+       "verifyEffect": {
+        "type": "boolean",
+        "description": "componentAction step: true verifies the action's predicted effect, false skips it, omitted lets the app decide"
+       },
+       "timeoutMs": {
+        "type": "number",
+        "description": "componentAction step: the action's own timeout in milliseconds (the runner gives up on the whole call after 30 seconds)"
+       },
+       "requestId": {
+        "type": "string",
+        "description": "componentAction step: an ID of your own, echoed on the action's response"
+       }
+      },
+      "required": [
+       "type"
+      ]
+     },
+     "description": "The steps, run in order"
+    },
+    "stop_on_error": {
+     "type": "boolean",
+     "description": "Stop at the first failed step (default true). false runs every step whatever fails."
+    }
+   },
+   "required": [
+    "steps"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
   "name": "sdk_ai_search",
   "description": "Search for elements by natural language description.\n\nFinds elements matching a text description using AI.\nExample: 'the login button' or 'email input field'\n\nSupports optional content filters to narrow results to specific content types.",
   "inputSchema": {
