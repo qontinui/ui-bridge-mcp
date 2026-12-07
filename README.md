@@ -116,13 +116,13 @@ request whose `Host` is neither a loopback name with the runner's bound port nor
 
 **Pointer arguments.** The click, double-click, right-click and hover tools
 (`ui_*` and `sdk_*`) and `*_execute_with_diff` take `position`;
-`ui_click` / `sdk_click` also take `click_count` and `hold_duration`, and the
-double-click tools take `hold_duration`. Each is taken only where the SDK verb
+`ui_click` / `sdk_click` and `*_execute_with_diff` also take `click_count` and
+`hold_duration`, and the double-click tools take `hold_duration`. Each is taken only where the SDK verb
 reads it; anything else is refused with nothing sent. They are sent as
 `params.position` / `params.clickCount` / `params.holdDuration`. `ui_drag` and
 `sdk_drag` take `source_offset`, `target_offset` and `target_position`. The
 SDK honours these from the ui-bridge release that ships positioned primary
-clicks (planned as 0.78.0); today's SDK already honours a right-click's point
+clicks (planned as 0.78.0); today's SDK already honours a right- or middle-click's point
 and the drag points. An older SDK accepts them without refusing and may
 not act on them (count, hold and a hover's point are ignored), so the reply
 names what was sent, never where it landed.

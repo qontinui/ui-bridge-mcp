@@ -18,7 +18,11 @@ from typing import Any
 import pytest
 
 import ui_bridge_mcp.server as server_mod
-from ui_bridge_mcp.element_action_params import SDK_NOTE
+from ui_bridge_mcp.element_action_params import (
+    _POINT_HONOURED_TODAY,
+    EXECUTE_WITH_DIFF_POINT_HONOURED_TODAY,
+    SDK_NOTE,
+)
 
 from .mcp_session import FakeRunner, answering, call, install, text
 
@@ -750,11 +754,16 @@ def test_every_pointer_argument_says_an_older_sdk_may_not_act_on_it(tool: str) -
     assert declared
     for arg in declared:
         description = properties[arg]["description"]
-        # Today's SDK already honours a right-click's point: no note there.
-        if tool.endswith("_right_click") and arg == "position":
+        # Today's SDK already honours a right- or middle-click's point: no note.
+        verb = CLICK_AND_HOVER_TOOLS[tool][1] if tool in CLICK_AND_HOVER_TOOLS else None
+        if verb in _POINT_HONOURED_TODAY and arg == "position":
             assert SDK_NOTE not in description, tool
+            assert "0.78.0" not in description, tool
             continue
         assert SDK_NOTE in description, (tool, arg)
+        if verb is None and arg == "position":
+            # execute-with-diff can send rightClick / middleClick too.
+            assert EXECUTE_WITH_DIFF_POINT_HONOURED_TODAY in description, tool
         for word in SDK_NOTE_WORDS:
             assert word in description, (tool, arg, word)
 

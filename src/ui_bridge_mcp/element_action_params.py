@@ -70,8 +70,9 @@ _POINT_PURPOSE: dict[str, str] = {
 }
 
 
-# Appended to every pointer argument's description: an older SDK accepts the
-# argument without refusing it, so a caller must not read success as landing.
+# Appended to every pointer argument's description except a per-verb point in
+# _POINT_HONOURED_TODAY: an older SDK accepts the argument without refusing it,
+# so a caller must not read success as landing.
 SDK_NOTE = (
     " Honoured from the ui-bridge SDK release with positioned primary clicks "
     "(planned as 0.78.0); an older SDK accepts it without refusing and may not "
@@ -93,6 +94,13 @@ def _point_schema(description: str) -> dict[str, Any]:
 # The verbs whose point today's SDK (0.77.0) already honours, so their
 # per-verb position carries no SDK_NOTE.
 _POINT_HONOURED_TODAY = frozenset({"rightClick", "middleClick"})
+
+
+# What execute-with-diff's position says before SDK_NOTE: the note does not
+# apply to the verbs today's SDK already honours.
+EXECUTE_WITH_DIFF_POINT_HONOURED_TODAY = (
+    "rightClick and middleClick already honour it on today's SDK; for the others:"
+)
 
 
 def _position_description(purpose: str, *, note: bool = True) -> str:
@@ -133,11 +141,13 @@ def _arg_schema(arg: str, verb: str | None) -> dict[str, Any]:
                 )
             )
         return _point_schema(
-            _position_description("to act at")
+            _position_description("to act at", note=False)
             + " Read by click, hoverClick, doubleClick, rightClick, middleClick "
             "and hover. Refused on every other built-in action (scroll's own "
             "params.position is a scroll target, which this argument never "
-            "sets). Passed through to a registered custom action."
+            "sets). Passed through to a registered custom action. "
+            + EXECUTE_WITH_DIFF_POINT_HONOURED_TODAY
+            + SDK_NOTE
         )
     if arg == "click_count":
         description = CLICK_COUNT_DESCRIPTION
