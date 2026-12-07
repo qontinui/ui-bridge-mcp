@@ -549,7 +549,10 @@ def test_an_image_whose_read_failed_is_asked_about_by_name(
     bg = next(row for row in body["snapshot"]["elements"] if row["id"] == "bg")
     assert "media" not in bg
     named = {a.get("element") for a in body["assertions"]}
-    assert named == ({"hero", "bg", "dead"} if per_image else {None, "bg", "dead"})
+    expected: set[str | None] = (
+        {"hero", "bg", "dead"} if per_image else {None, "bg", "dead"}
+    )
+    assert named == expected
 
 
 def test_a_failed_discover_is_a_tool_error_and_asks_nothing(

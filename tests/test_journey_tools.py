@@ -987,6 +987,7 @@ def test_graph_sends_only_the_filter_and_flags_a_dropped_one(
         seen.append(request)
         return httpx.Response(200, json=F.graph_measured())
 
+    assert server_mod.client is not None
     server_mod.client._client = httpx.AsyncClient(
         transport=httpx.MockTransport(capture)
     )

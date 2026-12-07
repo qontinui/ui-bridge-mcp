@@ -19,4 +19,5 @@ repos:
           - mcp>=1.19.0,<2
           - httpx>=0.28.0
           - types-Pillow>=10.2.0
+          - pytest>=8.3
         args: ["--strict"]

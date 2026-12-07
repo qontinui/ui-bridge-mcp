@@ -893,7 +893,7 @@ def prior_knowledge_measured() -> dict[str, Any]:
 
 def prior_knowledge_graph_doubt() -> dict[str, Any]:
     """Graph-wide doubt: no node settles, so the negative about the rest is unknown."""
-    result = {
+    result: dict[str, Any] = {
         "nodes": [],
         "unsettled": [
             {
@@ -1183,7 +1183,8 @@ def _row(i: int, settle: float | None, first: float | None) -> dict[str, Any]:
         "appVersion": "1.4.0",
         "hasTimeline": has,
         "firstResponseMs": _obs_measured(first) if has and first is not None else None,
-        "settleMs": _obs_measured(settle) if has else None,
+        # Same test as `has`, spelled out: mypy does not narrow `settle` through the alias.
+        "settleMs": _obs_measured(settle) if settle is not None else None,
         "layoutShiftTotal": _obs_unknown("performance_observer_unsupported")
         if has
         else None,
@@ -1247,7 +1248,7 @@ def edge_timing_measured() -> dict[str, Any]:
 
 def edge_timing_empty() -> dict[str, Any]:
     empty = _dist([])
-    timing = {
+    timing: dict[str, Any] = {
         "n": 0,
         "withoutTimeline": 0,
         "oldestObservedAt": None,
