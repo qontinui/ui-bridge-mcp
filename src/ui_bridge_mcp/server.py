@@ -444,6 +444,32 @@ def _batch_failure_text(response: UIBridgeResponse) -> str:
     return f"{failure}\n{_batch_report(batch)}"
 
 
+def _route_id_problem(argument: str, value: Any, *, in_path: bool = True) -> str | None:
+    """Why ``value`` cannot go out as the ``argument`` id, or ``None`` when it can.
+
+    An id is one percent-encoded path segment of the runner's route (``app_id``
+    rides the query instead, ``in_path=False``). An empty id leaves no segment.
+    ``.`` and ``..`` survive the encoding and are then path steps, which the HTTP
+    layer resolves before the request leaves, so ``..`` as a component id aims
+    the call at a different route instead of naming a component. A refusal here
+    means nothing was sent.
+    """
+    if not isinstance(value, str):
+        return f"{argument} must be a string, got {type(value).__name__}. Nothing was sent."
+    if not value:
+        return (
+            f"{argument} is empty. Nothing was sent: pass the ID the app "
+            "registered it under."
+        )
+    if in_path and value in (".", ".."):
+        return (
+            f"{argument} is '{value}', which the HTTP layer reads as a path step "
+            "and not as a name, so it would aim the call at another route. "
+            "Nothing was sent: pass the ID the app registered it under."
+        )
+    return None
+
+
 # predicate_type -> the tool arguments it reads. Any other argument is refused,
 # so a wait never runs on a different condition than the caller asked for.
 _CHANGE_PREDICATE_ARGS: dict[str, frozenset[str]] = {
@@ -4237,6 +4263,7 @@ sdk_control_batch.""",
             "properties": {
                 "component_id": {
                     "type": "string",
+                    "minLength": 1,
                     "description": (
                         "The component's registered ID "
                         "(a Scene Bridge scene is 'scene:<sceneId>')"
@@ -4244,6 +4271,7 @@ sdk_control_batch.""",
                 },
                 "action_id": {
                     "type": "string",
+                    "minLength": 1,
                     "description": "The component action to run (e.g. 'camera.set')",
                 },
                 "params": {
@@ -4272,6 +4300,7 @@ sdk_control_batch.""",
                 },
                 "app_id": {
                     "type": "string",
+                    "minLength": 1,
                     "description": (
                         "Dispatch to this registered app instead of the active "
                         "SDK connection"
@@ -4298,6 +4327,7 @@ snapshots.""",
             "properties": {
                 "element_id": {
                     "type": "string",
+                    "minLength": 1,
                     "description": "The element's registered ID or agent ref (@e1)",
                 },
                 "action": {
@@ -4376,6 +4406,7 @@ time with sdk_component_action instead.""",
                             },
                             "id": {
                                 "type": "string",
+                                "minLength": 1,
                                 "description": (
                                     "action step: the element's registered ID "
                                     "('elementId' and 'element_id' are read too)"
@@ -4397,6 +4428,7 @@ time with sdk_component_action instead.""",
                             },
                             "componentId": {
                                 "type": "string",
+                                "minLength": 1,
                                 "description": (
                                     "componentAction step: the component's "
                                     "registered ID (a Scene Bridge scene is "
@@ -4405,6 +4437,7 @@ time with sdk_component_action instead.""",
                             },
                             "actionId": {
                                 "type": "string",
+                                "minLength": 1,
                                 "description": (
                                     "componentAction step: the component action "
                                     "to run (e.g. 'camera.set')"
@@ -7522,13 +7555,25 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
         elif name == "sdk_component_action":
             component_id = arguments["component_id"]
             action_id = arguments["action_id"]
+            app_id = arguments.get("app_id")
+            problem = (
+                _route_id_problem("component_id", component_id)
+                or _route_id_problem("action_id", action_id)
+                or (
+                    _route_id_problem("app_id", app_id, in_path=False)
+                    if app_id is not None
+                    else None
+                )
+            )
+            if problem:
+                return _tool_error(problem)
             response = await ui_client.sdk_component_action(
                 component_id,
                 action_id,
                 arguments.get("params"),
                 verify_effect=arguments.get("verify_effect"),
                 timeout_ms=arguments.get("timeout_ms"),
-                app_id=arguments.get("app_id"),
+                app_id=app_id,
             )
             if not response.success:
                 return _error_result(response)
@@ -7536,6 +7581,9 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
 
         elif name == "sdk_element_action":
             element_id = ref_manager.resolve(arguments["element_id"])
+            problem = _route_id_problem("element_id", element_id)
+            if problem:
+                return _tool_error(problem)
             action = arguments["action"]
             response = await ui_client.sdk_element_action(
                 element_id, action, arguments.get("params")

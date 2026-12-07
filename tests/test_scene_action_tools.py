@@ -25,6 +25,7 @@ from typing import Any
 
 import httpx
 import pytest
+from mcp import types
 
 import ui_bridge_mcp.server as server_mod
 from ui_bridge_mcp.client import (
@@ -837,22 +838,26 @@ def test_the_http_timeout_outlasts_the_component_actions_a_batch_plans(
     assert runner.read_timeouts == [timeout]
 
 
-def send_unvalidated(arguments: dict[str, Any]) -> None:
-    """Call ``sdk_control_batch`` through the dispatcher, with no schema check.
+def dispatch(name: str, arguments: dict[str, Any]) -> tuple[bool, str]:
+    """Call a tool through the dispatcher itself, with no schema check.
 
-    ``call`` goes over a client session, which refuses an argument the tool's
-    schema types otherwise before the tool sees it. A step sent from here arrives
-    as written, so a ``timeoutMs`` of the wrong type reaches the tool.
+    Returns ``(is_error, text)``. ``call`` goes over a client session, which
+    refuses an argument the tool's schema does not allow before the tool sees it.
+    An argument sent from here arrives as written, so a ``timeoutMs`` of the wrong
+    type, or an empty id, reaches the tool.
     """
 
-    async def go() -> None:
+    async def go() -> tuple[bool, str]:
         try:
-            await server_mod.call_tool("sdk_control_batch", arguments)
+            result = await server_mod.call_tool(name, arguments)
         finally:
             if server_mod.client is not None:
                 await server_mod.client.close()
+        if isinstance(result, types.CallToolResult):
+            return result.isError, text(result)
+        return False, "\n".join(getattr(item, "text", "") for item in result)
 
-    asyncio.run(go())
+    return asyncio.run(go())
 
 
 @pytest.mark.parametrize(
@@ -869,7 +874,7 @@ def test_the_http_timeout_does_not_coerce_a_component_actions_timeout(
     steps = [SLOW_ACTION, {**SLOW_ACTION, "actionId": "camera.set", "timeoutMs": value}]
     results = [step_result(i, "componentAction", True) for i in range(len(steps))]
     runner = answering(monkeypatch, {BATCH: ok(batch_body(results, len(steps)))})
-    send_unvalidated({"steps": steps})
+    dispatch("sdk_control_batch", {"steps": steps})
     # Only the 60 s action counts: a bool is not read as 1 ms, a string is not
     # read as 60 s, and a negative number does not take time off the plan.
     assert runner.read_timeouts == [PLANS_A_MINUTE]
@@ -1286,6 +1291,183 @@ def test_the_batch_tool_advertises_the_component_action_step() -> None:
     assert "enum" not in properties["type"]
     assert items.get("additionalProperties") is not False
     assert items["required"] == ["type"]
+
+
+# =============================================================================
+# Ids: encoded into the one place they belong, refused when they cannot name
+# =============================================================================
+
+
+@pytest.mark.parametrize(
+    ("arguments", "path", "target"),
+    [
+        pytest.param(
+            {"action_id": "pick", "app_id": "a&b=c#d"},
+            PICK,
+            "/ui-bridge/sdk/component/scene%3Amain/action/pick?app_id=a%26b%3Dc%23d",
+            id="an app id's &, = and # stay inside its one query value",
+        ),
+        pytest.param(
+            {"action_id": "a/b?c#d"},
+            f"{COMPONENT}/a/b?c#d",
+            "/ui-bridge/sdk/component/scene%3Amain/action/a%2Fb%3Fc%23d",
+            id="an action id's /, ? and # stay inside its one path segment",
+        ),
+        pytest.param(
+            {"action_id": "pick", "app_id": ".."},
+            PICK,
+            "/ui-bridge/sdk/component/scene%3Amain/action/pick?app_id=..",
+            id="dots are a query value for an app id, not a path step",
+        ),
+    ],
+)
+def test_ids_are_encoded_into_the_one_place_they_belong(
+    monkeypatch: pytest.MonkeyPatch,
+    arguments: dict[str, Any],
+    path: str,
+    target: str,
+) -> None:
+    runner = answering(monkeypatch, {path: ok(acted())})
+    result = call("sdk_component_action", {"component_id": "scene:main", **arguments})
+    assert result.isError is False
+    assert runner.targets == [target]
+
+
+def test_the_client_sends_the_app_id_it_was_given_even_when_it_is_empty() -> None:
+    """Refusing an empty id is the tool's call; the client sends what it is given."""
+    runner = FakeRunner({PICK: ok(acted())})
+    client = _client_over(runner)
+
+    async def go() -> Any:
+        try:
+            return await client.sdk_component_action("scene:main", "pick", app_id="")
+        finally:
+            await client.close()
+
+    asyncio.run(go())
+    assert runner.targets == [
+        "/ui-bridge/sdk/component/scene%3Amain/action/pick?app_id="
+    ]
+
+
+@pytest.mark.parametrize("value", [".", ".."], ids=["a dot", "two dots"])
+@pytest.mark.parametrize("argument", ["component_id", "action_id"])
+def test_a_component_action_id_that_is_a_path_step_is_refused_unsent(
+    monkeypatch: pytest.MonkeyPatch, argument: str, value: str
+) -> None:
+    """``..`` survives the encoding, and the HTTP layer resolves it into the route."""
+    runner = answering(monkeypatch)
+    arguments = {"component_id": "scene:main", "action_id": "pick", argument: value}
+    result = call("sdk_component_action", arguments)
+    assert result.isError is True
+    assert text(result).startswith(f"{argument} is '{value}'")
+    assert runner.requests == []
+
+
+@pytest.mark.parametrize("value", [".", ".."], ids=["a dot", "two dots"])
+def test_an_element_id_that_is_a_path_step_is_refused_unsent(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    runner = answering(monkeypatch)
+    result = call("sdk_element_action", {"element_id": value, "action": "click"})
+    assert result.isError is True
+    assert text(result).startswith(f"element_id is '{value}'")
+    assert runner.requests == []
+
+
+EMPTY_IDS = [
+    pytest.param(
+        "sdk_component_action",
+        {"component_id": "", "action_id": "pick"},
+        "component_id",
+        id="a component id",
+    ),
+    pytest.param(
+        "sdk_component_action",
+        {"component_id": "scene:main", "action_id": ""},
+        "action_id",
+        id="an action id",
+    ),
+    pytest.param(
+        "sdk_component_action",
+        {"component_id": "scene:main", "action_id": "pick", "app_id": ""},
+        "app_id",
+        id="an app id",
+    ),
+    pytest.param(
+        "sdk_element_action",
+        {"element_id": "", "action": "click"},
+        "element_id",
+        id="an element id",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("name", "arguments"),
+    [
+        *[pytest.param(*empty.values[:2], id=empty.id) for empty in EMPTY_IDS],
+        pytest.param(
+            "sdk_control_batch",
+            {"steps": [{"type": "action", "id": "", "request": {"action": "click"}}]},
+            id="a batch action step's element id",
+        ),
+        pytest.param(
+            "sdk_control_batch",
+            {
+                "steps": [
+                    {"type": "componentAction", "componentId": "", "actionId": "a"}
+                ]
+            },
+            id="a batch step's component id",
+        ),
+        pytest.param(
+            "sdk_control_batch",
+            {
+                "steps": [
+                    {"type": "componentAction", "componentId": "c", "actionId": ""}
+                ]
+            },
+            id="a batch step's action id",
+        ),
+    ],
+)
+def test_the_schema_refuses_an_empty_id_before_anything_is_sent(
+    monkeypatch: pytest.MonkeyPatch, name: str, arguments: dict[str, Any]
+) -> None:
+    runner = answering(monkeypatch)
+    result = call(name, arguments)
+    assert result.isError is True
+    # jsonschema words a minLength refusal "should be non-empty" or "is too short".
+    assert "non-empty" in text(result) or "too short" in text(result)
+    assert runner.requests == []
+
+
+@pytest.mark.parametrize(("name", "arguments", "argument"), EMPTY_IDS)
+def test_the_tool_refuses_an_empty_id_itself_when_the_schema_is_skipped(
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    arguments: dict[str, Any],
+    argument: str,
+) -> None:
+    runner = answering(monkeypatch)
+    is_error, message = dispatch(name, arguments)
+    assert is_error is True
+    assert message.startswith(f"{argument} is empty.")
+    assert runner.requests == []
+
+
+def test_a_batch_steps_ids_ride_the_body_so_dots_are_the_apps_to_judge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A step's ids are body fields, never path segments: nothing to retarget."""
+    steps = [{"type": "componentAction", "componentId": "..", "actionId": "."}]
+    results = [step_result(0, "componentAction", True)]
+    runner = answering(monkeypatch, {BATCH: ok(batch_body(results, 1))})
+    result = call("sdk_control_batch", {"steps": steps})
+    assert result.isError is False
+    assert runner.bodies(BATCH) == [{"actions": steps}]
+    assert runner.targets == ["/ui-bridge/sdk/control/batch"]
 
 
 # =============================================================================
