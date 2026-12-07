@@ -714,17 +714,25 @@ class UIBridgeClient:
                 Observation envelope or a health object). A 2xx JSON object is
                 then returned whole as ``data``; it is the caller's to read.
             bare_outcome: The route relays an app's OUTCOME (an action's or a
-                batch's own ``{success, ...}`` answer). An HTTP-transport app
-                wraps it as ``{success, data}``; a WebSocket-transport app's
-                reply is forwarded BARE, with no ``data`` key, by a runner that
-                predates qontinui-runner#3479 (which wraps it the same way).
-                Both shapes are read: a body with a boolean ``success`` and no
-                ``data`` key is taken as the outcome itself and becomes the
-                ``data`` of a successful envelope, so the nested failure rule
-                below applies to it as it does to the wrapped shape, and a
-                failure keeps its body (a batch's per-step results). Without
-                this a bare success is returned with ``data=None``, which drops
-                the very result the call asked for.
+                batch's own ``{success, ...}`` answer), in one of three shapes.
+                An HTTP-transport app wraps it as ``{success, data}``. A
+                WebSocket-transport app's reply is forwarded BARE, with no
+                ``data`` key, by a runner that predates qontinui-runner#3479.
+                #3479 (open when this was written; read from its diff, so
+                re-check it when it merges) answers a WebSocket app's outcome
+                in an envelope of its own, ``ws_result_envelope``: ``data`` is
+                the app's whole reply, and for a failed outcome the envelope
+                says ``success: false`` and copies ONLY ``error``, ``code`` and
+                ``errorCode`` up beside it, so what else the failure carries (a
+                ``failureDetails.errorCode``) stays inside ``data``. All three
+                are read. A body with a boolean ``success`` and no ``data`` key
+                is taken as the outcome itself and becomes the ``data`` of a
+                successful envelope, so the nested failure rule below applies
+                to it as it does to the wrapped shape. A failure keeps its body
+                (a batch's per-step results), and its code is the body's own
+                top-level code, else the code inside ``data``. Without this a
+                bare success is returned with ``data=None``, which drops the
+                very result the call asked for.
         """
         client = await self._get_client()
         url = f"{self.base_url}{endpoint}"
@@ -797,11 +805,15 @@ class UIBridgeClient:
                     code=code,
                     status=response.status_code,
                 )
+            # The code a failure names: the body's own top-level one, else the
+            # one inside its ``data``. A WebSocket app's refusal that a runner
+            # wraps (``ws_result_envelope``) lifts only error/code/errorCode, so
+            # the executor's ``failureDetails.errorCode`` is left inside ``data``.
             return UIBridgeResponse(
                 success=False,
                 data=data.get("data"),
                 error=render_body_error(data, response.text),
-                code=code or CODE_PRODUCER_FAILED,
+                code=code or extract_code(inner) or CODE_PRODUCER_FAILED,
                 status=response.status_code,
                 hint=data.get("hint"),
             )
