@@ -2327,10 +2327,11 @@ def test_a_success_value_that_is_not_a_boolean_is_echoed_bounded(
 ) -> None:
     big = "A" * 200000
     route = {"sdk_component_action": FREEZE, "sdk_control_batch": BATCH}[tool]
-    arguments: dict[str, Any] = {
-        "sdk_component_action": {"component_id": "scene:main", "action_id": "time.freeze"},
-        "sdk_control_batch": {"steps": [{"type": "snapshot"}]},
-    }[tool]
+    arguments: dict[str, Any] = (
+        {"component_id": "scene:main", "action_id": "time.freeze"}
+        if tool == "sdk_component_action"
+        else {"steps": [{"type": "snapshot"}]}
+    )
     answering(monkeypatch, {route: ok({"success": big + "\nBatch succeeded: 9"})})
     result = call(tool, arguments)
     assert result.isError is True
@@ -2677,3 +2678,75 @@ def test_the_new_tools_error_diff_text_is_bounded_and_on_one_line(
     ]
     assert "\nforged line" not in answer
     assert len(answer) < 1000
+
+
+# =============================================================================
+# Pins for behaviour the earlier tests left to chance
+# =============================================================================
+
+
+B = chr(92)
+
+
+@pytest.mark.parametrize(
+    ("tail", "kept"),
+    [
+        pytest.param(B * 2, B * 2, id="a whole escaped backslash is not a cut"),
+        pytest.param(B * 4, B * 4, id="two escaped backslashes"),
+        pytest.param(B, "", id="a lone backslash is"),
+        pytest.param(B * 3, B * 2, id="a pair then a lone backslash"),
+        pytest.param(B + "u12", "", id="part of a unicode escape"),
+        pytest.param(B * 2 + "u12", B * 2 + "u12", id="a pair, then the text u12"),
+        pytest.param(B * 3 + "u12", B * 2, id="a pair, then part of an escape"),
+    ],
+)
+def test_a_cut_backs_up_over_a_broken_escape_and_never_over_a_whole_one(
+    tail: str, kept: str
+) -> None:
+    prefix = "ab"
+    text_ = prefix + tail + "ZZZZ"
+    clipped = server_mod._clip_json_text(text_, len(prefix + tail))
+    assert clipped == f"{prefix}{kept}... [{len(text_)} chars total]"
+
+
+@pytest.mark.parametrize("code", [0xDC00, 0xDC01, 0xDBFF, 0xDFFE, 0xDFFF, 0xD800])
+def test_every_lone_surrogate_is_written_as_an_escape(code: int) -> None:
+    """The low half (U+DC00 to U+DFFF) is as unwritable as the high half."""
+    escaped = chr(92) + f"u{code:04x}"
+    assert server_mod._visible(f"a{chr(code)}b") == f"a{escaped}b"
+    assert server_mod._shown(chr(code)) == escaped
+    assert server_mod._json_text({"k": chr(code)}) == '{"k":"' + escaped + '"}'
+
+
+def test_a_component_id_is_one_path_segment_even_with_a_slash(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = answering(
+        monkeypatch, {f"{PICK.replace('scene:main', 'scene/a b')}": ok(acted())}
+    )
+    result = call(
+        "sdk_component_action", {"component_id": "scene/a b", "action_id": "pick"}
+    )
+    assert result.isError is False
+    assert runner.targets == ["/ui-bridge/sdk/component/scene%2Fa%20b/action/pick"]
+
+
+def test_a_failure_nested_in_an_envelope_names_the_inner_code_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The envelope's own code is the fallback, not the answer."""
+    nested_failure = {
+        "success": True,
+        "code": "ENVELOPE",
+        "data": {"success": False, "error": "no", "code": "INNER"},
+    }
+    answering(monkeypatch, {FREEZE: nested_failure})
+    freeze = {"component_id": "scene:main", "action_id": "time.freeze"}
+    assert text(call("sdk_component_action", freeze)) == (
+        "Error: [code=INNER status=200] no"
+    )
+    nested_failure["data"] = {"success": False, "error": "no"}
+    answering(monkeypatch, {FREEZE: nested_failure})
+    assert text(call("sdk_component_action", freeze)) == (
+        "Error: [code=ENVELOPE status=200] no"
+    )

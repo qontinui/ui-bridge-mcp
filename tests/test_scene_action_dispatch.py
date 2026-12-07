@@ -395,3 +395,42 @@ def test_dispatch_reports_a_code_that_only_failure_details_carries(
     assert report == (
         "Error: [code=UB-UNSUPPORTED-ACTION status=200] Action not found: spin"
     )
+
+
+def test_dispatch_runs_an_element_action_over_a_bare_websocket_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A bare success keeps its result, and the element id is one path segment.
+
+    Without ``bare_outcome`` a body with no ``data`` key comes back as a success
+    with no data, and the result block is lost; without the quote the ``/`` in
+    the id splits the route.
+    """
+    element = "scene:main:rig/arm"
+    path = f"/ui-bridge/sdk/element/{element}/action"
+    runner = answering(
+        monkeypatch,
+        {
+            path: {
+                "success": True,
+                "durationMs": 2.5,
+                "result": {"spun": 2},
+                "timestamp": 1_765_000_000_000,
+            }
+        },
+    )
+
+    is_error, report = _dispatch(
+        "sdk_element_action", {"element_id": element, "action": "spin"}
+    )
+
+    assert runner.targets == ["/ui-bridge/sdk/element/scene%3Amain%3Arig%2Farm/action"]
+    assert runner.requests == [("POST", path, {"action": "spin"})]
+    assert is_error is False
+    assert report.splitlines() == [
+        f"Executed action 'spin' on element: {element}",
+        "Result:",
+        "{",
+        '  "spun": 2',
+        "}",
+    ]
