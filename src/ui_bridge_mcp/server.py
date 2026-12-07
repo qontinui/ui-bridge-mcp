@@ -541,10 +541,10 @@ def _batch_report(batch: dict[str, Any]) -> str:
 def _batch_result(data: Any) -> ToolResult:
     """sdk_control_batch's answer, read from the batch's own ``success``.
 
-    A failed batch arrives as a failed request whose ``data`` still holds the
-    body (``_batch_failure_text`` reports it), so what reaches here either says
-    ``success: true`` with its per-step ``results`` or says less, and a batch
-    whose steps cannot be read back is UNKNOWN, never a success.
+    A failed batch arrives as a failed request (``_batch_failure_text`` reports
+    it, with the steps when its ``data`` still holds them), so what reaches here
+    either says ``success: true`` with its per-step ``results`` or says less, and
+    a batch whose steps cannot be read back is UNKNOWN, never a success.
     """
     batch = _as_dict(data)
     verdict = batch.get("success")
@@ -561,18 +561,29 @@ def _batch_result(data: Any) -> ToolResult:
     return _text(_batch_report(batch))
 
 
+# What a failed batch says when its answer carries no per-step results.
+_NO_STEP_RESULTS = (
+    "Per-step results: UNAVAILABLE. This failure carries none, so it does not say "
+    "which steps ran. If the request reached the app, steps before the failure may "
+    "have taken effect: read the app's state before assuming either."
+)
+
+
 def _batch_failure_text(response: UIBridgeResponse) -> str:
-    """Why a batch call failed: the request's error, then the steps when it ran.
+    """Why a batch call failed: the request's error, then the steps when it has them.
 
     A batch that ran and failed answers its whole body (the steps that ran
-    before the failure) beside the error, and that body is what says which
-    step failed and what the ones before it did. A request that never reached
-    the batch has only the error.
+    before the failure) beside the error where the app's failed answer reaches
+    this server whole, as a WebSocket app's does, and that body is what says
+    which step failed and what the ones before it did. An HTTP app's failed
+    answer is flattened by the runner to its error and code, and a request that
+    never reached the batch has only the error: with no per-step results the
+    text says so, because a bare error reads as a batch that ran no step.
     """
     failure = f"Error: {response.describe_error()}"
     batch = _as_dict(response.data)
     if not isinstance(batch.get("results"), list):
-        return failure
+        return f"{failure}\n{_NO_STEP_RESULTS}"
     return f"{failure}\n{_batch_report(batch)}"
 
 
@@ -4378,18 +4389,24 @@ Accepts refs like @e1 from agent_mode snapshots.""",
     ),
     types.Tool(
         name="sdk_component_action",
-        description="""Invoke a registered ACTION on a component in the SDK app.
+        description=f"""Invoke a registered ACTION on a component in the SDK app.
 
 A component declares its own actions. A Scene Bridge scene (component
-`scene:<sceneId>`) answers time.freeze, time.step, time.setWorldTime,
-time.resume, camera.set, pick and readback. Use sdk_components to find the
-component_id. A component or action the app does not know is refused.
+`scene:<sceneId>`) answers camera.set, pick and readback. Its time actions
+(time.freeze, time.step, time.setWorldTime, time.resume) exist only in a
+non-production build whose app opts into the ui-bridge-scene dev time controls;
+on any other app they are an unknown action. The component_id is the ID the app
+registered the component under (a Scene Bridge scene is `scene:<sceneId>`):
+this server has no tool that lists components, so take it from the app. A
+component or action the app does not know is refused.
 
 Returns the action's own answer: its result, its duration and, when
-verify_effect asked for it, the predicted-versus-observed effect verdict.
-A refused action is an error carrying the action's own code (for example
-time_not_frozen). To run several actions in order as one command, use
-sdk_control_batch.""",
+verify_effect asked for it, the predicted-versus-observed effect verdict. A
+result is quoted up to {RESULT_LIMIT} characters; a longer one is clipped with
+its real length, and the whole answer exists only in the app, so ask for less
+with narrower params. A refused action is an error carrying the action's own
+code (for example time_not_frozen). To run several actions in order as one
+command, use sdk_control_batch.""",
         inputSchema={
             "type": "object",
             "properties": {
@@ -4427,7 +4444,12 @@ sdk_control_batch.""",
                     "minimum": 0,
                     "description": (
                         "The action's own timeout in milliseconds: the app "
-                        "abandons the action when it elapses. Omitted: none."
+                        "abandons the action when it elapses. Omitted: none. "
+                        "The runner gives up on any call to an app after 30 "
+                        "seconds whatever this says: an action still running "
+                        "then fails with a timeout error while the app may "
+                        "keep running it, so its outcome is UNKNOWN, not "
+                        "failed."
                     ),
                 },
                 "app_id": {
@@ -4445,15 +4467,16 @@ sdk_control_batch.""",
     ),
     types.Tool(
         name="sdk_element_action",
-        description="""Run any action on an element in the SDK app by name.
+        description=f"""Run any action on an element in the SDK app by name.
 
 The generic form of sdk_click, sdk_type and the other per-verb tools: the
 action is a standard verb (click, type, ...) or a custom action the element's
 entity declares. A Scene Bridge entity is the element
 'scene:<sceneId>:<entityId>'.
 
-Returns the action's own result. Accepts refs like @e1 from agent_mode
-snapshots.""",
+Returns the action's own result, quoted up to {RESULT_LIMIT} characters (a longer
+one is clipped with its real length; ask for less with narrower params).
+Accepts refs like @e1 from agent_mode snapshots.""",
         inputSchema={
             "type": "object",
             "properties": {
@@ -4487,8 +4510,18 @@ with one entry per step that ran: its verdict, its timing and its own answer
 (an action's result, and its effect verification when one was asked for).
 
 With stop_on_error (the default) the first failed step ends the batch, and the
-steps after it are reported as not run. A failed batch is an error that still
-lists every step that ran, so the steps before the failure stay readable.
+steps after it are reported as not run. A failed batch is an error. It lists the
+steps that ran only where the app's failed answer reaches this server whole, as
+a WebSocket app's does. An HTTP app's failed batch arrives as its error alone,
+and the reply then says the per-step results are UNAVAILABLE: which steps ran,
+and whether any took effect, is UNKNOWN, so read the app's state before assuming
+either.
+
+A batch is ONE call to the app, and the runner gives up on any call to an app
+after 30 seconds. The waits, and the time each componentAction step is given
+(its timeoutMs), count toward it. A batch still running then fails with a
+timeout error while the app may keep running its steps, so their outcome is
+UNKNOWN, not failed: keep a batch's planned time well under 30 seconds.
 
 Step forms:
   {"type": "action", "id": "<elementId>", "request": {"action": "<action>", "params": {...}}}
@@ -4504,10 +4537,13 @@ and actionId it takes that tool's request, all optional, under the app's own
 names: params, verifyEffect (not verify_effect), timeoutMs (not timeout_ms) and
 requestId. Its entry carries the action's own answer (result, effectVerification),
 and an action the app refuses fails the batch exactly as a failed action step
-does.
+does. A step runs in the tab its batch was sent to, so a componentAction step
+that carries tabId or targetTabId as a key of its own, with any value, is
+refused as that step and runs nothing.
 
-Example, a Scene Bridge flow as ONE call: freeze the scene, set the camera, step
-one frame, then snapshot:
+Example, a Scene Bridge flow as ONE call, on an app that opted into the dev time
+controls (see sdk_component_action): freeze the scene, set the camera, step one
+frame, then snapshot:
   [{"type": "componentAction", "componentId": "scene:main", "actionId": "time.freeze"},
    {"type": "componentAction", "componentId": "scene:main", "actionId": "camera.set",
     "params": {"position": [0, 2, 5], "target": [0, 0, 0]}},
@@ -4555,7 +4591,9 @@ time with sdk_component_action instead.""",
                                 "type": "number",
                                 "description": (
                                     "wait step: milliseconds to wait (the app "
-                                    "bounds a step and a whole batch to 60000)"
+                                    "bounds a step and a whole batch to 60000; "
+                                    "the runner gives up on the whole call "
+                                    "after 30 seconds)"
                                 ),
                             },
                             "componentId": {
@@ -4593,7 +4631,8 @@ time with sdk_component_action instead.""",
                                 "type": "number",
                                 "description": (
                                     "componentAction step: the action's own "
-                                    "timeout in milliseconds"
+                                    "timeout in milliseconds (the runner gives "
+                                    "up on the whole call after 30 seconds)"
                                 ),
                             },
                             "requestId": {
