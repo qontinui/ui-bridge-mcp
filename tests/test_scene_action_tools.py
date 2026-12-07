@@ -535,7 +535,11 @@ def test_element_action_failure_keeps_the_apps_code(
 def test_element_id_is_quoted_into_one_path_segment(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An entity id is the app's own string: ``/``, ``?`` and ``#`` must not split the route."""
+    """``/``, ``?`` and ``#`` stay in one path segment of the request this server sends.
+
+    The runner decodes the id again before it builds an HTTP app's path, which
+    this server cannot prevent.
+    """
     entity = "scene:main:rig/arm?left#2 b"
     runner = answering(
         monkeypatch, {f"/ui-bridge/sdk/element/{entity}/action": ok(acted())}
@@ -721,24 +725,25 @@ def test_a_batch_the_app_refused_outright_says_it_carries_no_step_results(
 def test_an_http_apps_failed_batch_arrives_without_its_steps_and_says_so(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The runner flattens an HTTP app's failed answer to error, code and retryable.
+    """An HTTP app's failed batch reaches this server as ``{success, error}`` only.
 
-    The batch ran two steps and failed the second (as in the WebSocket tests
-    above), but nothing of that reaches this server: the caller must not read the
-    bare error as a batch that ran nothing, nor an empty one.
+    The runner keeps the error text and drops the app's ``code`` and
+    ``retryable`` (``sdk_client.rs`` ``dispatch_app_request`` and
+    ``handle_control_batch``). The batch ran two steps and failed the second (as
+    in the WebSocket tests above), but nothing of that reaches this server: the
+    caller must not read the bare error as a batch that ran nothing, nor an empty
+    one. The code is the client's own ``producer_failed``.
     """
     flattened = {
         "success": False,
         "error": "controlBatch step 1 failed: freeze the scene before stepping it",
-        "code": "time_not_frozen",
-        "retryable": False,
     }
     answering(monkeypatch, {BATCH: flattened})
     result = call("sdk_control_batch", {"steps": STEPS})
     assert result.isError is True
     assert text(result) == "\n".join(
         [
-            "Error: [code=time_not_frozen status=200] controlBatch step 1 failed: "
+            "Error: [code=producer_failed status=200] controlBatch step 1 failed: "
             "freeze the scene before stepping it",
             NO_STEP_RESULTS,
         ]
@@ -2215,3 +2220,53 @@ def test_client_control_batch_keeps_a_failed_batchs_body() -> None:
     assert response.data is not None
     assert response.data["results"] == results
     assert response.data["skippedCount"] == 1
+
+
+# =============================================================================
+# What the code and its words say about the runner
+# =============================================================================
+
+
+def test_no_copy_says_the_runner_keeps_an_http_apps_code_or_retryable() -> None:
+    """An HTTP app's failed batch reaches this server as its error text only."""
+    import inspect
+
+    for doc in (
+        inspect.getdoc(UIBridgeClient.sdk_control_batch),
+        inspect.getdoc(server_mod._batch_failure_text),
+    ):
+        flat = " ".join((doc or "").split())
+        assert "to its ``error``, ``code`` and ``retryable``" not in flat
+        assert "flattened by the runner to its error and code" not in flat
+        assert "drops the app's" in flat
+
+
+def test_the_sized_timeout_is_one_float_for_all_four_httpx_phases() -> None:
+    """httpx applies the one number to connect, write, pool and read alike."""
+    seen: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(dict(request.extensions["timeout"]))
+        return httpx.Response(200, json=ok(acted(FROZEN)))
+
+    client = UIBridgeClient(host="127.0.0.1", port=1)
+    client._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+    async def go() -> None:
+        try:
+            await client.sdk_component_action("c", "a", timeout_ms=60000)
+        finally:
+            await client.close()
+
+    asyncio.run(go())
+    assert seen == [{"connect": 70.0, "read": 70.0, "write": 70.0, "pool": 70.0}]
+    for doc in (_component_action_timeout.__doc__, _control_batch_timeout.__doc__):
+        assert "read timeout" not in (doc or "")
+
+
+def test_a_failure_code_is_the_producers_own_as_written() -> None:
+    """The executor writes ``UB-*``; the browser dispatcher writes the raw code."""
+    raw = {"success": False, "failureDetails": {"errorCode": "ELEMENT_NOT_FOUND"}}
+    assert extract_code(raw) == "ELEMENT_NOT_FOUND"
+    doc = " ".join((extract_code.__doc__ or "").split())
+    assert "as the producer wrote it" in doc

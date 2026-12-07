@@ -230,7 +230,7 @@ def _finite_ms(value: Any) -> float | None:
 
 
 def _component_action_timeout(timeout_ms: Any) -> float:
-    """An HTTP read timeout sized by the action's own ``timeoutMs``.
+    """An HTTP timeout sized by the action's own ``timeoutMs``.
 
     The wait is ``timeoutMs`` plus slack and never under the default, so a call
     the runner would still answer is not cut off here. It does not promise that
@@ -241,7 +241,8 @@ def _component_action_timeout(timeout_ms: Any) -> float:
     error, not the app's, and the action's outcome is UNKNOWN: the app may still
     be running it. No ``timeoutMs`` means the action has no timeout of its own,
     and the default applies. A value that is not a finite, non-negative number
-    is ignored, not coerced.
+    is ignored, not coerced. The result is one float, which httpx applies to
+    connect, write, pool and read alike, not for the read phase only.
     """
     action_ms = _finite_ms(timeout_ms)
     if action_ms is None:
@@ -250,7 +251,7 @@ def _component_action_timeout(timeout_ms: Any) -> float:
 
 
 def _control_batch_timeout(steps: list[dict[str, Any]]) -> float:
-    """An HTTP read timeout sized by the time a batch plans to spend.
+    """An HTTP timeout sized by the time a batch plans to spend.
 
     The app runs a batch's steps one after another inside one request, so the
     request can last as long as the steps may take: each ``wait`` step's ``ms``
@@ -388,8 +389,10 @@ def extract_code(body: Any) -> str | None:
     - SDK action results (``NLActionResponse``) — top-level ``errorCode``;
     - runner ``ApiResponse`` — ``error_detail.code``, then ``refusal.code``;
     - a failed element or component action's response — the ``errorCode`` in
-      its ``failureDetails``, the canonical ``UB-*`` code of why it failed (a
-      handler's own hoisted ``code`` wins over it);
+      its ``failureDetails``, as the producer wrote it (a handler's own hoisted
+      ``code`` wins over it). The executor's own refusals write the canonical
+      ``UB-*`` code there; the browser dispatcher writes the raw one (for
+      example ``ELEMENT_NOT_FOUND``), which is returned as written;
     - a bare Observation envelope — ``unknown.code`` when ``status == "unknown"``;
     - an ``ApiResponse`` wrapping an envelope — ``data.unknown.code``.
 
@@ -1490,9 +1493,11 @@ class UIBridgeClient:
         with one entry per step that ran, the counts, and ``error`` / ``code``
         when the batch failed). A failed batch keeps that body as ``data``, so
         the steps that ran before the failure stay readable, where the runner
-        forwards the app's failed answer whole (a WebSocket app's). It flattens
-        an HTTP app's to its ``error``, ``code`` and ``retryable``, and that
-        failure has no ``results``: which steps ran is then UNKNOWN.
+        forwards the app's failed answer whole (a WebSocket app's). An HTTP app's
+        failed batch reaches this client as ``{success: false, error: <text>}``
+        only: the runner keeps the error text and drops the app's ``code`` and
+        ``retryable``, so the failure has no ``results`` and its code is
+        ``producer_failed``. Which steps ran is then UNKNOWN.
 
         The HTTP timeout outlasts the batch's planned time (see
         ``_control_batch_timeout``): the sum of the waits' ``ms`` and the
