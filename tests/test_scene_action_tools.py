@@ -31,7 +31,9 @@ from ui_bridge_mcp.client import (
     DEFAULT_TIMEOUT,
     EXECUTE_WITH_DIFF_TIMEOUT_SLACK,
     UIBridgeClient,
+    _component_action_timeout,
     _control_batch_timeout,
+    _finite_ms,
     extract_code,
 )
 
@@ -407,8 +409,8 @@ def test_verify_effect_and_timeout_are_sent_where_the_app_reads_them(
             "timeoutMs": 60000,
         }
     ]
-    # The HTTP call outlasts the action's own timeout: the app's timeout
-    # answer is not cut off as a transport failure.
+    # The HTTP read timeout is the action's own 60 s plus 10 s of slack, over the
+    # 30 s default (the runner itself gives up on a call after 30 s).
     assert runner.read_timeouts == [70.0]
     assert text(result).endswith(
         "Effect verification: Confirmed (cause: causal; every predicted change "
@@ -431,6 +433,41 @@ def test_verify_effect_false_is_sent_not_dropped(
     )
     assert runner.bodies(FREEZE) == [{"verifyEffect": False}]
     assert runner.read_timeouts == [30.0]
+
+
+@pytest.mark.parametrize(
+    ("timeout_ms", "body", "read_timeout"),
+    [
+        pytest.param(None, {}, 30.0, id="none given: nothing sent, the default"),
+        # ``0`` is a timeout of zero, not an absent one: it is sent as it is.
+        pytest.param(0, {"timeoutMs": 0}, 30.0, id="zero is sent, not dropped"),
+        # The action's own 5 s plus slack is 15 s, under the 30 s default, which
+        # stays the floor: only a timeout that needs more than it raises it.
+        pytest.param(
+            5000, {"timeoutMs": 5000}, 30.0, id="a short timeout keeps the default"
+        ),
+        pytest.param(
+            60000, {"timeoutMs": 60000}, 70.0, id="a long timeout adds the slack"
+        ),
+    ],
+)
+def test_a_component_actions_timeout_is_sent_and_sizes_the_http_wait(
+    monkeypatch: pytest.MonkeyPatch,
+    timeout_ms: int | None,
+    body: dict[str, Any],
+    read_timeout: float,
+) -> None:
+    runner = answering(monkeypatch, {FREEZE: ok(acted(FROZEN))})
+    arguments: dict[str, Any] = {
+        "component_id": "scene:main",
+        "action_id": "time.freeze",
+    }
+    if timeout_ms is not None:
+        arguments["timeout_ms"] = timeout_ms
+    result = call("sdk_component_action", arguments)
+    assert result.isError is False
+    assert runner.bodies(FREEZE) == [body]
+    assert runner.read_timeouts == [read_timeout]
 
 
 def test_a_misspelled_argument_is_refused_before_anything_is_sent(
@@ -846,6 +883,84 @@ def test_the_batch_timeout_ignores_a_non_finite_component_action_timeout(
     # carrying one is never sent; the sizing is checked on its own.
     steps = [SLOW_ACTION, {**SLOW_ACTION, "timeoutMs": value}]
     assert _control_batch_timeout(steps) == PLANS_A_MINUTE
+
+
+# A JSON integer has no bound on its digits, and no float can hold this one.
+HUGE = 10**400
+
+
+def attempt(function: Any, *args: Any) -> Any:
+    """``function(*args)``, or the name of what it raised.
+
+    A helper that raises then fails the assertion on its answer, so the failure
+    reads as what the helper did instead of erroring out of the test.
+    """
+    try:
+        return function(*args)
+    except Exception as exc:
+        return f"raised {type(exc).__name__}"
+
+
+@pytest.mark.parametrize(
+    ("value", "milliseconds"),
+    [
+        pytest.param(0, 0.0, id="zero"),
+        pytest.param(1500, 1500.0, id="an integer"),
+        pytest.param(2.5, 2.5, id="a float"),
+        pytest.param(True, None, id="a bool is not a number"),
+        pytest.param(-1, None, id="a negative number"),
+        pytest.param(float("nan"), None, id="NaN"),
+        pytest.param(float("inf"), None, id="an infinity"),
+        pytest.param("60000", None, id="a string"),
+        pytest.param(None, None, id="null"),
+        pytest.param(HUGE, None, id="an integer past a float's range"),
+        pytest.param(-HUGE, None, id="a negative one"),
+    ],
+)
+def test_a_duration_is_only_a_finite_non_negative_number(
+    value: Any, milliseconds: float | None
+) -> None:
+    assert attempt(_finite_ms, value) == milliseconds
+
+
+def test_a_huge_integer_adds_nothing_to_a_timeout() -> None:
+    """It is no duration, so it is ignored as NaN is; it must not abort the call."""
+    assert attempt(_component_action_timeout, HUGE) == DEFAULT_TIMEOUT
+    steps = [
+        SLOW_ACTION,
+        {"type": "wait", "ms": HUGE},
+        {**SLOW_ACTION, "timeoutMs": HUGE},
+    ]
+    assert attempt(_control_batch_timeout, steps) == PLANS_A_MINUTE
+
+
+def test_a_component_action_with_a_huge_timeout_is_still_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = answering(monkeypatch, {FREEZE: ok(acted(FROZEN))})
+    result = call(
+        "sdk_component_action",
+        {
+            "component_id": "scene:main",
+            "action_id": "time.freeze",
+            "timeout_ms": HUGE,
+        },
+    )
+    assert result.isError is False
+    assert runner.bodies(FREEZE) == [{"timeoutMs": HUGE}]
+    assert runner.read_timeouts == [30.0]
+
+
+def test_a_batch_with_a_huge_wait_is_still_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    steps = [{"type": "wait", "ms": HUGE}, {**SLOW_ACTION, "timeoutMs": HUGE}]
+    results = [step_result(0, "wait", True), step_result(1, "componentAction", True)]
+    runner = answering(monkeypatch, {BATCH: ok(batch_body(results, 2))})
+    result = call("sdk_control_batch", {"steps": steps})
+    assert result.isError is False
+    assert runner.bodies(BATCH) == [{"actions": steps}]
+    assert runner.read_timeouts == [30.0]
 
 
 def test_a_steps_answer_is_clipped_with_its_real_length(

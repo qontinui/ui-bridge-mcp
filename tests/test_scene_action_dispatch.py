@@ -100,8 +100,8 @@ def test_dispatch_sends_a_component_action_and_reports_its_answer(
             {"params": {"reason": "capture"}, "verifyEffect": True, "timeoutMs": 60000},
         )
     ]
-    # The HTTP call outlasts the action's own timeout, so the app's timeout answer
-    # is not cut off as a transport failure.
+    # The HTTP read timeout is the action's own 60 s plus 10 s of slack, over the
+    # 30 s default (the runner itself gives up on a call after 30 s).
     assert runner.read_timeouts == [70.0]
     assert is_error is False
     assert report.splitlines() == [
@@ -231,9 +231,9 @@ def test_dispatch_sends_a_scene_flow_as_one_batch(
     # order, same keys in the same order, and the key this server does not know.
     assert runner.requests == [("POST", batch, {"actions": steps})]
     assert json.dumps(runner.bodies(batch)[0]["actions"]) == json.dumps(steps)
-    # The HTTP call outlasts the 60 s the camera step may run (60 s plus 10 s of
-    # slack, over the 30 s default), so the app's own timeout answer is not cut
-    # off as a transport failure.
+    # The HTTP read timeout is the 60 s the camera step may run plus 10 s of
+    # slack, over the 30 s default (the runner itself gives up on a call after
+    # 30 s).
     assert runner.read_timeouts == [70.0]
     assert is_error is False
     assert report.splitlines() == [
