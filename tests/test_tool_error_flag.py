@@ -1055,7 +1055,7 @@ FAILURE_PATHS: list[FailurePath] = [
     ),
     *[
         FailurePath(
-            f"{prefix}_get_bookmark: Bookmark '{{}}' not found.",
+            "handler: Bookmark '{}' not found.",
             f"{prefix}_get_bookmark",
             {"name": "home"},
             {f"{base}/bookmark/home": ok(None)},

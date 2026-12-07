@@ -846,12 +846,12 @@ def test_tool_without_expect_states_labels_answers_not_requested(
 def test_expected_state_ids_is_keyword_required() -> None:
     import inspect
 
-    from ui_bridge_mcp import server
+    from ui_bridge_mcp.tools import change_tracking
 
     for fn in (
         format_timeline,
-        server._execute_with_diff_failure_text,
-        server._execute_with_diff_result,
+        change_tracking._execute_with_diff_failure_text,
+        change_tracking._execute_with_diff_result,
     ):
         param = inspect.signature(fn).parameters["expected_state_ids"]
         assert param.kind is inspect.Parameter.KEYWORD_ONLY, fn.__name__
@@ -873,9 +873,9 @@ def test_tool_descriptions_join_the_timeline_clause_with_a_comma() -> None:
 
 
 def test_request_docstring_names_the_sdk_type() -> None:
-    from ui_bridge_mcp import server
+    from ui_bridge_mcp.tools import change_tracking
 
-    doc = server._execute_with_diff_request.__doc__ or ""
+    doc = change_tracking._execute_with_diff_request.__doc__ or ""
     assert "ActionWithDiffRequest" in doc
     assert "ActionDiffRequest" not in doc
 
