@@ -247,6 +247,14 @@ def _undo_redo_result(verb: str, past: str, data: Any) -> ToolResult:
 # step's answer is an action's full response (or a whole snapshot) and a batch
 # holds many of them; a cut is marked with the answer's real length.
 BATCH_STEP_DATA_LIMIT = 1000
+# The most characters of ONE action's own ``result`` that a reply quotes
+# (sdk_component_action, sdk_element_action). About a thousand tokens of JSON:
+# several times what the readings a scene action returns take (a camera, a pick,
+# a hash and a flag), and well under what an unbounded result (every sample of
+# a capture, a whole scene graph) would put in front of the caller. It is four
+# times the batch step's bound because here the result is the whole answer the
+# caller asked for, where a batch quotes a handful of them side by side.
+RESULT_LIMIT = 4000
 # How much of an app-supplied scalar a report shows. A step's label, type, index,
 # code and error, an effect verification's outcome, cause and coverage, a count
 # and a duration all arrive from the app, so each is bounded and set on ONE line:
@@ -314,12 +322,12 @@ def _json_text(value: Any, *, indent: int | None = None) -> str:
     return _visible(text)
 
 
-def _clip_json_text(text: str, limit: int) -> str:
+def _clip_json_text(text: str, limit: int, advice: str = "") -> str:
     """``text`` cut to ``limit`` characters and marked with its real length.
 
     A cut that would end inside a JSON escape (a lone backslash, or part of a
     ``\\uXXXX``) backs up to before it, so the kept text never ends in a
-    fragment.
+    fragment. ``advice`` follows the length inside the marker.
     """
     if len(text) <= limit:
         return text
@@ -327,7 +335,7 @@ def _clip_json_text(text: str, limit: int) -> str:
     cut = _CUT_ESCAPE.search(kept)
     if cut:
         kept = kept[: cut.start(1)]
-    return f"{kept}... [{len(text)} chars total]"
+    return f"{kept}... [{len(text)} chars total{advice}]"
 
 
 def _yes_no(value: Any) -> str:
@@ -363,10 +371,20 @@ def _count(value: Any) -> str:
 
 
 def _result_block(result: Any) -> str:
-    """An action's own ``result`` as indented JSON; nothing when it sent none."""
+    """An action's own ``result`` as indented JSON; nothing when it sent none.
+
+    Clipped at RESULT_LIMIT characters, marked with the real length and with
+    where the rest is: only in the app, which the caller reaches by asking for less.
+    """
     if result is None:
         return ""
-    return "\nResult:\n" + _json_text(result, indent=2)
+    advice = (
+        f", the first {RESULT_LIMIT} shown. The whole answer exists only in the "
+        "app: narrow the action's params to ask for less."
+    )
+    return "\nResult:\n" + _clip_json_text(
+        _json_text(result, indent=2), RESULT_LIMIT, advice
+    )
 
 
 def _effect_verification_line(verification: Any) -> str | None:
