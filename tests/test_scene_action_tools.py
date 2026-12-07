@@ -1933,6 +1933,75 @@ def test_a_lone_surrogate_and_the_line_separators_are_written_as_escapes(
     assert lines[2] == '      {"s":"x\\ud800y\\u0085z\\u2028w\\u2029v"}'
 
 
+# =============================================================================
+# A large result of one action
+# =============================================================================
+
+RESULT_CALLS = [
+    pytest.param(
+        "sdk_component_action",
+        {"component_id": "scene:main", "action_id": "time.freeze"},
+        FREEZE,
+        "Component action scene:main.time.freeze succeeded in 12ms.",
+        id="a component action",
+    ),
+    pytest.param(
+        "sdk_element_action",
+        {"element_id": CUBE, "action": "spin"},
+        CUBE_ACTION,
+        f"Executed action 'spin' on element: {CUBE}",
+        id="an element action",
+    ),
+]
+
+
+@pytest.mark.parametrize(("tool", "arguments", "route", "head"), RESULT_CALLS)
+def test_a_large_result_is_clipped_with_its_real_length_and_a_way_to_get_less(
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    arguments: dict[str, Any],
+    route: str,
+    head: str,
+) -> None:
+    big = {"samples": list(range(5000))}
+    total = len(json.dumps(big, indent=2))
+    assert total > 40000
+    answering(monkeypatch, {route: ok(acted(big))})
+    result = call(tool, arguments)
+    assert result.isError is False
+    answer = text(result)
+    marker = (
+        f"... [{total} chars total, the first 4000 shown. The whole answer exists "
+        "only in the app: narrow the action's params to ask for less.]"
+    )
+    assert answer.startswith(f'{head}\nResult:\n{{\n  "samples": [\n    0,\n')
+    assert answer.endswith(marker)
+    assert len(answer) == len(f"{head}\nResult:\n") + 4000 + len(marker)
+
+
+@pytest.mark.parametrize(
+    ("over", "clipped"),
+    [
+        pytest.param(0, False, id="exactly the limit is quoted whole"),
+        pytest.param(1, True, id="one past the limit is clipped"),
+    ],
+)
+def test_the_limit_of_a_results_quote_is_four_thousand_characters(
+    monkeypatch: pytest.MonkeyPatch, over: int, clipped: bool
+) -> None:
+    # Indented, {"s": "<n x>"} is n + 13 characters.
+    payload = {"s": "x" * (4000 - 13 + over)}
+    assert len(json.dumps(payload, indent=2)) == 4000 + over
+    answering(monkeypatch, {FREEZE: ok(acted(payload))})
+    answer = text(
+        call(
+            "sdk_component_action",
+            {"component_id": "scene:main", "action_id": "time.freeze"},
+        )
+    )
+    assert ("chars total" in answer) is clipped
+
+
 def test_a_result_keeps_the_characters_it_was_written_in(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
