@@ -172,30 +172,6 @@ def _nl_action_result(instruction: str, data: Any) -> ToolResult:
     )
 
 
-def _undo_redo_result(verb: str, past: str, data: Any) -> ToolResult:
-    """An undo or redo outcome. ``executed: false`` means nothing was ``past``.
-
-    Over HTTP the SDK answers ``success({executed: false})`` when there was
-    nothing to undo or redo (ui-bridge ``server/handlers.ts`` executeUndo). The
-    browser relay sends the same outcome as ``success: false`` (``react/
-    commandHandlers.ts`` executeUndo), which reaches the tool as a failed
-    request. The runner's own UI names the outcome ``success`` rather than
-    ``executed`` (runner ``useDebugInspectEvents.ts``, case "undo").
-    """
-    result = _as_dict(data)
-    executed = result.get("executed")
-    if not isinstance(executed, bool):
-        executed = result.get("success")
-    if executed is True:
-        return [types.TextContent(type="text", text=f"{verb} executed.")]
-    if executed is False:
-        return _tool_error(f"{verb} was not available: nothing was {past}.")
-    return _tool_error(
-        f"{verb} outcome UNKNOWN: the response carried no boolean 'executed' "
-        f"(got {executed!r}). Whether anything was {past} is not known."
-    )
-
-
 # predicate_type -> the tool arguments it reads. Any other argument is refused,
 # so a wait never runs on a different condition than the caller asked for.
 _CHANGE_PREDICATE_ARGS: dict[str, frozenset[str]] = {
@@ -1136,30 +1112,6 @@ def _fill_form_result(requested: dict[str, Any], data: Any) -> ToolResult:
     )
 
 
-def _undo_state_result(data: Any) -> ToolResult:
-    """Undo/redo availability, or UNKNOWN when the response cannot say.
-
-    The SDK answers an ``UndoRedoState`` (``undoAvailable``/``redoAvailable``,
-    ui-bridge ``undo/types.ts``); the runner's own UI answers a
-    ``SnapshotUndoContext`` (``canUndo``/``canRedo``), or ``{note: "UndoTracker
-    not installed"}`` when it has no tracker (runner
-    ``useDebugInspectEvents.ts``). Reading only ``undoAvailable`` reported
-    every runner state as "not available".
-    """
-    result = _as_dict(data)
-    undo = result.get("undoAvailable", result.get("canUndo"))
-    redo = result.get("redoAvailable", result.get("canRedo"))
-    if not isinstance(undo, bool) or not isinstance(redo, bool):
-        note = f" ({result['note']})" if result.get("note") else ""
-        return _tool_error(
-            f"Undo/redo state UNKNOWN{note}: the response said neither whether "
-            "undo nor whether redo is available."
-        )
-    return _text(
-        _format_undo_state({**result, "undoAvailable": undo, "redoAvailable": redo})
-    )
-
-
 def _idle_result(data: Any, mode_label: str, signal: str | None) -> ToolResult:
     """An idle-status answer. No boolean ``idle`` is UNKNOWN, not "Idle: False".
 
@@ -1250,57 +1202,6 @@ def _wait_for_targets_result(
             + "; ".join(problems)
         )
     return _text(f"All targets idle{mode_label}: {', '.join(idle)}")
-
-
-def _format_undo_state(data: dict[str, Any] | None) -> str:
-    """Format UndoRedoState data into LLM-readable text."""
-    if not data:
-        return "Undo/redo state not available."
-    lines: list[str] = ["Undo/Redo State:"]
-    undo_available = data.get("undoAvailable", False)
-    redo_available = data.get("redoAvailable", False)
-    if undo_available:
-        desc = data.get("undoDescription")
-        depth = data.get("undoDepth")
-        line = "  Undo: available"
-        if desc:
-            line += f" — {desc}"
-        if depth is not None:
-            line += f" ({depth} steps)"
-        lines.append(line)
-        undo_stack = data.get("undoStack", [])
-        if undo_stack:
-            lines.append("  Undo stack (most recent first):")
-            for entry in undo_stack[:10]:
-                entry_desc = entry.get("description", "?")
-                confidence = entry.get("confidence", 0)
-                source = entry.get("source", "?")
-                lines.append(
-                    f"    - {entry_desc} (confidence: {confidence:.1f}, source: {source})"
-                )
-    else:
-        lines.append("  Undo: not available")
-    if redo_available:
-        desc = data.get("redoDescription")
-        depth = data.get("redoDepth")
-        line = "  Redo: available"
-        if desc:
-            line += f" — {desc}"
-        if depth is not None:
-            line += f" ({depth} steps)"
-        lines.append(line)
-    else:
-        lines.append("  Redo: not available")
-    shortcut = data.get("undoShortcut")
-    if shortcut:
-        lines.append(f"  Undo shortcut: {shortcut}")
-    redo_shortcut = data.get("redoShortcut")
-    if redo_shortcut:
-        lines.append(f"  Redo shortcut: {redo_shortcut}")
-    sources = data.get("detectionSources", [])
-    if sources:
-        lines.append(f"  Detection: {', '.join(sources)}")
-    return "\n".join(lines)
 
 
 def _format_forms_response(data: dict[str, Any] | None) -> str:
@@ -4586,88 +4487,6 @@ Returns what changed, or an error if the timeout passes first.""",
         name="ui_change_buffer_size",
         description="Get the change buffer size and enabled status in the runner's own UI (Control mode).",
         inputSchema={"type": "object", "properties": {}},
-    ),
-    # Undo/Redo awareness
-    types.Tool(
-        name="ui_undo_state",
-        description="Get undo/redo availability and state in the runner's own UI (Control mode). Shows whether undo/redo is available, what it would reverse, stack depth, and detection sources.",
-        inputSchema={"type": "object", "properties": {}},
-    ),
-    types.Tool(
-        name="ui_undo",
-        description="Execute undo in the runner's own UI (Control mode). Uses the app's undo handler if available, otherwise dispatches Ctrl+Z.",
-        inputSchema={"type": "object", "properties": {}},
-    ),
-    types.Tool(
-        name="ui_redo",
-        description="Execute redo in the runner's own UI (Control mode). Uses the app's redo handler if available, otherwise dispatches Ctrl+Shift+Z.",
-        inputSchema={"type": "object", "properties": {}},
-    ),
-    types.Tool(
-        name="sdk_undo_state",
-        description="Get undo/redo availability and state from the connected SDK app. Shows whether undo/redo is available, what it would reverse, stack depth, and detection sources.",
-        inputSchema={"type": "object", "properties": {}},
-    ),
-    types.Tool(
-        name="sdk_undo",
-        description="Execute undo in the connected SDK app. Uses the app's undo handler if available, otherwise dispatches Ctrl+Z.",
-        inputSchema={"type": "object", "properties": {}},
-    ),
-    types.Tool(
-        name="sdk_redo",
-        description="Execute redo in the connected SDK app. Uses the app's redo handler if available, otherwise dispatches Ctrl+Shift+Z.",
-        inputSchema={"type": "object", "properties": {}},
-    ),
-    types.Tool(
-        name="ui_query_selector",
-        description="""Query DOM elements by CSS selector.
-
-Returns matched elements with tagName, textContent, id, className, visible, and rect.
-Optionally perform an action (e.g., "click") on a matched element by index.
-
-Use this to inspect elements by CSS class or to find elements that aren't
-registered with the UI Bridge.""",
-        inputSchema={
-            "type": "object",
-            "properties": {
-                "selector": {
-                    "type": "string",
-                    "description": "CSS selector to query (e.g., 'input.bg-bg-tertiary', '#my-id')",
-                },
-                "action": {
-                    "type": "string",
-                    "enum": ["click"],
-                    "description": "Optional action to perform on the matched element at index",
-                },
-                "index": {
-                    "type": "integer",
-                    "description": "Index of matched element to target (0-based). Required if action is specified.",
-                },
-            },
-            "required": ["selector"],
-        },
-    ),
-    types.Tool(
-        name="ui_page_evaluate",
-        description="""Evaluate a safe JavaScript expression in the runner's webview.
-
-Only property access expressions are allowed (validated by regex on the frontend).
-Use this for reading CSS computed styles, custom properties, or element state.
-
-Examples:
-- getComputedStyle(document.documentElement).getPropertyValue('--my-custom-prop')
-- document.querySelector('input').value
-- window.innerWidth""",
-        inputSchema={
-            "type": "object",
-            "properties": {
-                "expression": {
-                    "type": "string",
-                    "description": "JavaScript expression to evaluate (property access only)",
-                },
-            },
-            "required": ["expression"],
-        },
     ),
 ]
 
@@ -8114,79 +7933,6 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
                 types.TextContent(
                     type="text",
                     text=f"Buffer size: {data.get('size', 0)}, enabled: {data.get('enabled', False)}",
-                )
-            ]
-
-        # Undo/Redo awareness tools
-        elif name == "ui_undo_state":
-            response = await ui_client.control_undo_state()
-            if not response.success:
-                return _error_result(response)
-            return _undo_state_result(response.data)
-
-        elif name == "ui_undo":
-            response = await ui_client.control_undo()
-            if not response.success:
-                return _error_result(response)
-            return _undo_redo_result("Undo", "undone", response.data)
-
-        elif name == "ui_redo":
-            response = await ui_client.control_redo()
-            if not response.success:
-                return _error_result(response)
-            return _undo_redo_result("Redo", "redone", response.data)
-
-        elif name == "sdk_undo_state":
-            response = await ui_client.sdk_undo_state()
-            if not response.success:
-                return _error_result(response)
-            return _undo_state_result(response.data)
-
-        elif name == "sdk_undo":
-            response = await ui_client.sdk_undo()
-            if not response.success:
-                return _error_result(response)
-            return _undo_redo_result("Undo", "undone", response.data)
-
-        elif name == "sdk_redo":
-            response = await ui_client.sdk_redo()
-            if not response.success:
-                return _error_result(response)
-            return _undo_redo_result("Redo", "redone", response.data)
-
-        # DOM Query & JS Evaluation
-        elif name == "ui_query_selector":
-            selector = arguments.get("selector", "")
-            action = arguments.get("action")
-            index = arguments.get("index")
-            response = await ui_client.control_query_selector(
-                selector=selector, action=action, index=index
-            )
-            if not response.success:
-                return _error_result(response)
-            matched = _as_dict(response.data).get("count")
-            clicked_index = 0 if index is None else index
-            if action == "click" and _number(matched) and clicked_index >= matched:
-                return _tool_error(
-                    f"Nothing clicked: '{selector}' matched {matched} element(s), "
-                    f"so there is no element at index {clicked_index}."
-                )
-            return [
-                types.TextContent(
-                    type="text",
-                    text=json.dumps(response.data, indent=2, default=str),
-                )
-            ]
-
-        elif name == "ui_page_evaluate":
-            expression = arguments.get("expression", "")
-            response = await ui_client.control_page_evaluate(expression)
-            if not response.success:
-                return _error_result(response)
-            return [
-                types.TextContent(
-                    type="text",
-                    text=json.dumps(response.data, indent=2, default=str),
                 )
             ]
 

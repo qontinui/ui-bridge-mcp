@@ -1064,7 +1064,7 @@ FAILURE_PATHS: list[FailurePath] = [
         for base, prefix in DIFF_TOOLS.values()
     ],
     FailurePath(
-        "ui_query_selector: Nothing clicked: '{}' matched {} element(s), so there is "
+        "_query_selector: Nothing clicked: '{}' matched {} element(s), so there is "
         "no element at index {}.",
         "ui_query_selector",
         {"selector": "a", "action": "click", "index": 2},
