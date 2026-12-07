@@ -118,7 +118,9 @@ request whose `Host` is neither a loopback name with the runner's bound port nor
 (`ui_*` and `sdk_*`) and `*_execute_with_diff` take `position`;
 `ui_click` / `sdk_click` and `*_execute_with_diff` also take `click_count` and
 `hold_duration`, and the double-click tools take `hold_duration`. Each is taken only where the SDK verb
-reads it; anything else is refused with nothing sent. They are sent as
+reads it; on a built-in that does not read it, it is refused with nothing sent.
+`*_execute_with_diff` passes them through to a custom action registered under a
+name that is not a built-in. They are sent as
 `params.position` / `params.clickCount` / `params.holdDuration`. `ui_drag` and
 `sdk_drag` take `source_offset`, `target_offset` and `target_position`. The
 SDK honours these from the ui-bridge release that ships positioned primary

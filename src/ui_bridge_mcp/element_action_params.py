@@ -97,9 +97,21 @@ _POINT_HONOURED_TODAY = frozenset({"rightClick", "middleClick"})
 
 
 # What execute-with-diff's position says before SDK_NOTE: the note does not
-# apply to the verbs today's SDK already honours.
-EXECUTE_WITH_DIFF_POINT_HONOURED_TODAY = (
-    "rightClick and middleClick already honour it on today's SDK; for the others:"
+# apply to the verbs today's SDK already honours. Built from
+# _POINT_HONOURED_TODAY, so middleClick (which has no per-verb tool) still
+# shows up in a schema and a change to the set changes this sentence.
+def _honoured_today_sentence(verbs: frozenset[str]) -> str:
+    if not verbs:
+        return "For the built-ins:"
+    verb_form = "honours" if len(verbs) == 1 else "honour"
+    return (
+        " and ".join(sorted(verbs))
+        + f" already {verb_form} it on today's SDK; for the other built-ins:"
+    )
+
+
+EXECUTE_WITH_DIFF_POINT_HONOURED_TODAY = _honoured_today_sentence(
+    _POINT_HONOURED_TODAY
 )
 
 

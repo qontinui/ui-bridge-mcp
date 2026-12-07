@@ -18,11 +18,6 @@ from typing import Any
 import pytest
 
 import ui_bridge_mcp.server as server_mod
-from ui_bridge_mcp.element_action_params import (
-    _POINT_HONOURED_TODAY,
-    EXECUTE_WITH_DIFF_POINT_HONOURED_TODAY,
-    SDK_NOTE,
-)
 
 from .mcp_session import FakeRunner, answering, call, install, text
 
@@ -740,7 +735,19 @@ def test_drag_schema_declares_the_points(tool: str) -> None:
             assert word in description, (arg, word)
 
 
+# A literal, not imported: this file imports nothing from element_action_params
+# (see the module docstring), so against master each test runs and is judged on
+# its own assertion rather than the whole file failing at collection (the
+# no-pointer-argument byte tests pass there by design).
+SDK_NOTE = (
+    " Honoured from the ui-bridge SDK release with positioned primary clicks "
+    "(planned as 0.78.0); an older SDK accepts it without refusing and may not "
+    "act on it, so the reply names what was sent, not where it landed."
+)
 SDK_NOTE_WORDS = ("0.78.0", "older SDK", "not where it landed")
+# The verbs whose point ui-bridge 0.77.0 (c4d413bb dispatchRightClick /
+# dispatchMiddleClick) already honours: written here, not read from the module.
+HONOURED_TODAY = {"rightClick", "middleClick"}
 
 
 @pytest.mark.parametrize(
@@ -756,14 +763,21 @@ def test_every_pointer_argument_says_an_older_sdk_may_not_act_on_it(tool: str) -
         description = properties[arg]["description"]
         # Today's SDK already honours a right- or middle-click's point: no note.
         verb = CLICK_AND_HOVER_TOOLS[tool][1] if tool in CLICK_AND_HOVER_TOOLS else None
-        if verb in _POINT_HONOURED_TODAY and arg == "position":
+        if verb in HONOURED_TODAY and arg == "position":
             assert SDK_NOTE not in description, tool
             assert "0.78.0" not in description, tool
             continue
         assert SDK_NOTE in description, (tool, arg)
         if verb is None and arg == "position":
-            # execute-with-diff can send rightClick / middleClick too.
-            assert EXECUTE_WITH_DIFF_POINT_HONOURED_TODAY in description, tool
+            # execute-with-diff can send rightClick / middleClick too: they are
+            # named as honoured today BEFORE the release note.
+            before, _note, _after = description.partition(SDK_NOTE)
+            honoured = " and ".join(sorted(HONOURED_TODAY))
+            assert before.endswith(
+                "Passed through to a registered custom action. "
+                f"{honoured} already honour it on today's SDK; "
+                "for the other built-ins:"
+            ), tool
         for word in SDK_NOTE_WORDS:
             assert word in description, (tool, arg, word)
 

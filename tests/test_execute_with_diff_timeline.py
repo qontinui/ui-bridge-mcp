@@ -943,3 +943,26 @@ def test_inner_refusal_prints_no_timeline_line(
     assert "expectStates requires withinMs" in out
     assert "EXPECT_STATES_REQUIRES_WITHIN_MS" in out
     assert "Timeline" not in out
+
+
+@pytest.mark.parametrize(
+    ("verbs", "sentence"),
+    [
+        (frozenset(), "For the built-ins:"),
+        (
+            frozenset({"rightClick"}),
+            "rightClick already honours it on today's SDK; for the other built-ins:",
+        ),
+        (
+            frozenset({"rightClick", "middleClick"}),
+            "middleClick and rightClick already honour it on today's SDK; "
+            "for the other built-ins:",
+        ),
+    ],
+)
+def test_honoured_today_sentence_reads_for_any_set_size(
+    verbs: frozenset[str], sentence: str
+) -> None:
+    from ui_bridge_mcp import element_action_params as roster
+
+    assert roster._honoured_today_sentence(verbs) == sentence
