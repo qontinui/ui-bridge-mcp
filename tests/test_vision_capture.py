@@ -27,6 +27,7 @@ from PIL import Image
 import ui_bridge_mcp.capture as capture
 import ui_bridge_mcp.runtime as runtime
 import ui_bridge_mcp.server as server_mod
+import ui_bridge_mcp.tools.visual as visual
 from ui_bridge_mcp.client import UIBridgeClient
 from ui_bridge_mcp.screenshot import BaselineStore, DeltaEncoder
 
@@ -998,7 +999,10 @@ def test_dropped_monitor_argument_is_refused(
     _install(monkeypatch, runner)
     items, is_error = _call(tool, {"monitor": 1, "target": "web", "element_id": "b"})
     assert is_error
-    assert "cannot capture a monitor" in _text(items)
+    assert _text(items) == (
+        f"Error: {tool} no longer takes `monitor`: it captures through "
+        "POST /ui-bridge/vision/capture, which cannot capture a monitor."
+    )
     assert runner.requests == []
 
 
@@ -1556,7 +1560,7 @@ def test_frame_decode_check_runs_off_the_event_loop(
 ) -> None:
     """The full decode of a captured frame must not run on the loop thread."""
     _install(monkeypatch, Runner({CAPTURE: _frame()}))
-    seen = _record_threads(monkeypatch, (server_mod, capture), ["_image_problem"])
+    seen = _record_threads(monkeypatch, (server_mod, capture, visual), ["_image_problem"])
     items, is_error = _call(
         "sdk_screenshot_baseline_save", {"baseline_key": "k", "target": "web"}
     )
@@ -1575,7 +1579,7 @@ def test_diff_image_work_runs_off_the_event_loop(
     )
     assert not is_error, _text(items)
     seen = _record_threads(
-        monkeypatch, (server_mod, capture), ["_image_problem", "diff_screenshots", "_displayable"]
+        monkeypatch, (server_mod, capture, visual), ["_image_problem", "diff_screenshots", "_displayable"]
     )
     items, is_error = _call(
         "sdk_screenshot_diff", {"baseline_key": "k", "target": "web"}, runner
@@ -1590,13 +1594,13 @@ def test_before_after_image_work_runs_off_the_event_loop(
     """The before decode, the composite, the diff and the bounding run off the loop."""
     runner = Runner({CAPTURE: _frame()})
     _install(monkeypatch, runner)
-    seen_before = _record_threads(monkeypatch, (server_mod, capture), ["_image_problem"])
+    seen_before = _record_threads(monkeypatch, (server_mod, capture, visual), ["_image_problem"])
     items, is_error = _call("sdk_screenshot_before", {"target": "web"})
     assert not is_error, _text(items)
     _assert_all_off_loop(seen_before)
     seen = _record_threads(
         monkeypatch,
-        (server_mod, capture),
+        (server_mod, capture, visual),
         ["create_before_after", "diff_screenshots", "_displayable"],
     )
     items, is_error = _call("sdk_screenshot_after", {"target": "web"}, runner)
@@ -1609,7 +1613,7 @@ def test_delta_encode_runs_off_the_event_loop(
 ) -> None:
     """The delta encoder and the first frame's bounding run in worker threads."""
     _install(monkeypatch, Runner({CAPTURE: _frame()}))
-    seen = _record_threads(monkeypatch, (server_mod, capture), ["_displayable"])
+    seen = _record_threads(monkeypatch, (server_mod, capture, visual), ["_displayable"])
     seen.update(
         _record_threads(monkeypatch, runtime.delta_encoder, ["encode_delta"])
     )
@@ -1634,7 +1638,7 @@ def test_native_capture_fallback_is_bounded_off_the_event_loop(
             }
         ),
     )
-    seen = _record_threads(monkeypatch, (server_mod, capture), ["_bounded_image"])
+    seen = _record_threads(monkeypatch, (server_mod, capture, visual), ["_bounded_image"])
     items, _ = _call("ui_snapshot", {})
     assert _images(items)
     _assert_all_off_loop(seen)
@@ -1709,8 +1713,8 @@ def test_annotated_bound_runs_off_the_loop_and_compositing_stays_on_it(
     import threading
 
     _install(monkeypatch, Runner({snapshot_route: _SNAPSHOT, CAPTURE: _frame()}))
-    seen = _record_threads(monkeypatch, (server_mod, capture), ["_displayable"])
-    composited = _record_threads(monkeypatch, (server_mod, capture), ["annotate_screenshot"])
+    seen = _record_threads(monkeypatch, (server_mod, capture, visual), ["_displayable"])
+    composited = _record_threads(monkeypatch, (server_mod, capture, visual), ["annotate_screenshot"])
     items, is_error = _call(tool, arguments)
     assert not is_error, _text(items)
     assert _images(items)
@@ -1735,7 +1739,7 @@ def test_ui_diff_native_capture_fallback_is_bounded_off_the_event_loop(
             }
         ),
     )
-    seen = _record_threads(monkeypatch, (server_mod, capture), ["_bounded_image"])
+    seen = _record_threads(monkeypatch, (server_mod, capture, visual), ["_bounded_image"])
     items, _ = _call("ui_diff", {})
     assert "No element tree:" in _text(items)
     assert _images(items)
@@ -1757,7 +1761,7 @@ def test_element_crop_runs_off_the_event_loop(
 ) -> None:
     """The crop and its bounding both run in worker threads."""
     _install(monkeypatch, Runner({snapshot_route: _SNAPSHOT, CAPTURE: _frame()}))
-    seen = _record_threads(monkeypatch, (server_mod, capture), ["crop_to_element", "_displayable"])
+    seen = _record_threads(monkeypatch, (server_mod, capture, visual), ["crop_to_element", "_displayable"])
     items, is_error = _call(tool, {**arguments, "element_id": "btn", "padding": 0})
     assert not is_error, _text(items)
     assert _images(items)
@@ -1769,7 +1773,7 @@ def test_diagnosis_evidence_image_is_bounded_off_the_event_loop(
 ) -> None:
     """The stuck-screen evidence screenshot is decoded and bounded off the loop."""
     _install(monkeypatch, _stuck_runner(_png()))
-    seen = _record_threads(monkeypatch, (server_mod, capture), ["_bounded_image"])
+    seen = _record_threads(monkeypatch, (server_mod, capture, visual), ["_bounded_image"])
     items, is_error = _call("diagnose_stuck_screen", {})
     assert not is_error, _text(items)
     assert _images(items)

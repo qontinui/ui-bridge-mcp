@@ -938,7 +938,7 @@ FAILURE_PATHS: list[FailurePath] = [
     ),
     *[
         FailurePath(
-            "ui_element_screenshot|sdk_element_screenshot: Element '{}' not found in "
+            "_element_screenshot: Element '{}' not found in "
             "snapshot.",
             tool,
             {"element_id": "gone", "target": "web"},
@@ -952,7 +952,7 @@ FAILURE_PATHS: list[FailurePath] = [
     ],
     *[
         FailurePath(
-            "ui_element_screenshot|sdk_element_screenshot: Element '{}' has no "
+            "_element_screenshot: Element '{}' has no "
             "bounding rect.",
             tool,
             {"element_id": "box", "target": "web"},
@@ -976,7 +976,7 @@ FAILURE_PATHS: list[FailurePath] = [
     ],
     *[
         FailurePath(
-            "ui_element_screenshot|sdk_element_screenshot: Element '{}' crop scale "
+            "_element_screenshot: Element '{}' crop scale "
             "UNKNOWN: the snapshot reported no viewport, so its CSS rect cannot be "
             "placed on the captured frame.",
             tool,
@@ -1013,7 +1013,7 @@ FAILURE_PATHS: list[FailurePath] = [
         "Screenshot of 'web': the frame's image format is UNKNOWN",
     ),
     FailurePath(
-        "sdk_screenshot_diff: No baseline found for '{}'. Save one first with "
+        "_sdk_screenshot_diff: No baseline found for '{}'. Save one first with "
         "sdk_screenshot_baseline_save.",
         "sdk_screenshot_diff",
         {"baseline_key": "home", "target": "web"},
@@ -1022,7 +1022,7 @@ FAILURE_PATHS: list[FailurePath] = [
         setup=_fresh("baseline_store", BaselineStore),
     ),
     FailurePath(
-        "sdk_screenshot_after: No 'before' screenshot saved. Call "
+        "_sdk_screenshot_after: No 'before' screenshot saved. Call "
         "sdk_screenshot_before first.",
         "sdk_screenshot_after",
         {"target": "web"},
@@ -1164,7 +1164,7 @@ FAILURE_PATHS: list[FailurePath] = [
         "Diagnosis not run: no SDK app is connected",
     ),
     FailurePath(
-        "sdk_screenshot_delta: Delta frame not used: {}",
+        "_sdk_screenshot_delta: Delta frame not used: {}",
         "sdk_screenshot_delta",
         {"target": "web"},
         {
@@ -1176,7 +1176,7 @@ FAILURE_PATHS: list[FailurePath] = [
         setup=_fresh("delta_encoder", DeltaEncoder),
     ),
     FailurePath(
-        "sdk_screenshot_baseline_save: Baseline '{}' not saved: {}",
+        "_sdk_screenshot_baseline_save: Baseline '{}' not saved: {}",
         "sdk_screenshot_baseline_save",
         {"baseline_key": "home", "target": "web"},
         _NOT_IMAGE_CAPTURE,
@@ -1184,7 +1184,7 @@ FAILURE_PATHS: list[FailurePath] = [
         setup=_fresh("baseline_store", BaselineStore),
     ),
     FailurePath(
-        "sdk_screenshot_diff: Diff not run: the current frame: {}",
+        "_sdk_screenshot_diff: Diff not run: the current frame: {}",
         "sdk_screenshot_diff",
         {"baseline_key": "home", "target": "web"},
         _NOT_IMAGE_CAPTURE,
@@ -1192,7 +1192,7 @@ FAILURE_PATHS: list[FailurePath] = [
         setup=_fresh("baseline_store", _store_with_frames),
     ),
     FailurePath(
-        "sdk_screenshot_before: 'Before' screenshot not saved: {}",
+        "_sdk_screenshot_before: 'Before' screenshot not saved: {}",
         "sdk_screenshot_before",
         {"target": "web"},
         _NOT_IMAGE_CAPTURE,
@@ -1200,7 +1200,7 @@ FAILURE_PATHS: list[FailurePath] = [
         setup=_fresh("baseline_store", BaselineStore),
     ),
     FailurePath(
-        "sdk_screenshot_after: Comparison not run: the 'after' frame: {}",
+        "_sdk_screenshot_after: Comparison not run: the 'after' frame: {}",
         "sdk_screenshot_after",
         {"target": "web"},
         _NOT_IMAGE_CAPTURE,
