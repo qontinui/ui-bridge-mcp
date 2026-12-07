@@ -502,9 +502,10 @@ def _batch_failure_text(response: UIBridgeResponse) -> str:
     before the failure) beside the error where the app's failed answer reaches
     this server whole, as a WebSocket app's does, and that body is what says
     which step failed and what the ones before it did. An HTTP app's failed
-    answer is flattened by the runner to its error and code, and a request that
-    never reached the batch has only the error: with no per-step results the
-    text says so, because a bare error reads as a batch that ran no step.
+    answer reaches this server as its error text only (the runner drops the
+    app's code and retryable), and a request that never reached the batch has
+    only the error: with no per-step results the text says so, because a bare
+    error reads as a batch that ran no step.
     """
     failure = f"Error: {response.describe_error()}"
     batch = _as_dict(response.data)
@@ -516,12 +517,18 @@ def _batch_failure_text(response: UIBridgeResponse) -> str:
 def _route_id_problem(argument: str, value: Any, *, in_path: bool = True) -> str | None:
     """Why ``value`` cannot go out as the ``argument`` id, or ``None`` when it can.
 
-    An id is one percent-encoded path segment of the runner's route (``app_id``
-    rides the query instead, ``in_path=False``). An empty id leaves no segment.
-    ``.`` and ``..`` survive the encoding and are then path steps, which the HTTP
-    layer resolves before the request leaves, so ``..`` as a component id aims
-    the call at a different route instead of naming a component. A refusal here
-    means nothing was sent.
+    Scope: this gate covers ``sdk_component_action`` and ``sdk_element_action``
+    and the request THIS SERVER sends to the runner. There an id is one
+    percent-encoded path segment (``app_id`` rides the query instead,
+    ``in_path=False``), so ``/``, ``?`` and ``#`` stay inside it. An empty id
+    leaves no segment, and ``.`` and ``..`` survive the encoding and are then
+    path steps the HTTP layer resolves before the request leaves, so they are
+    refused. A refusal here means nothing was sent.
+
+    It does not cover the 17 per-verb tools, which forward an element id
+    unchecked, and it cannot cover the runner: the runner decodes an id again
+    and splices it into an HTTP app's path (``sdk_client.rs``), so an id such as
+    ``a%2F..%2Fb`` is still the runner's to handle.
     """
     if not isinstance(value, str):
         return f"{argument} must be a string, got {type(value).__name__}. Nothing was sent."
