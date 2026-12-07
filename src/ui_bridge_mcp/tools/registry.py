@@ -28,6 +28,7 @@ from . import (
     page,
     page_eval,
     scenes,
+    sdk_elements,
     snapshot_diff,
     undo,
     visual,
@@ -71,6 +72,7 @@ def compose(
 # served, straight after the tools server.py declared when it was added; a
 # later move goes ahead of it, so it does not move.
 FAMILIES: tuple[Family, ...] = (
+    sdk_elements.FAMILY,
     scenes.FAMILY,
     ai.FAMILY,
     page.FAMILY,

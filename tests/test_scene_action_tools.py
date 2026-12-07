@@ -30,8 +30,10 @@ import pytest
 from mcp import types
 
 import ui_bridge_mcp.agent_view as agent_view
+import ui_bridge_mcp.render as render
 import ui_bridge_mcp.runtime as runtime
 import ui_bridge_mcp.server as server_mod
+import ui_bridge_mcp.tools.sdk_elements as sdk_elements
 from ui_bridge_mcp.client import (
     DEFAULT_TIMEOUT,
     EXECUTE_WITH_DIFF_TIMEOUT_SLACK,
@@ -1016,14 +1018,14 @@ def test_a_steps_answer_is_clipped_with_its_real_length(
 ) -> None:
     big = {"samples": list(range(2000))}
     total = len(json.dumps(big, separators=(",", ":")))
-    assert total > server_mod.BATCH_STEP_DATA_LIMIT
+    assert total > sdk_elements.BATCH_STEP_DATA_LIMIT
     results = [step_result(0, "action", True, acted(big))]
     answering(monkeypatch, {BATCH: ok(batch_body(results, 1))})
     answer = text(call("sdk_control_batch", {"steps": STEPS[:1]}))
     quoted = answer.splitlines()[2].strip()
     assert quoted.startswith('{"samples":[0,1,2,')
     assert quoted.endswith(f"... [{total} chars total]")
-    assert len(quoted) < server_mod.BATCH_STEP_DATA_LIMIT + 50
+    assert len(quoted) < sdk_elements.BATCH_STEP_DATA_LIMIT + 50
 
 
 # =============================================================================
@@ -1902,7 +1904,7 @@ def test_a_duration_that_is_no_measurement_is_left_out_of_a_batch_report(
     ],
 )
 def test_the_reply_helper_shows_only_a_measurement(value: Any, shown: str) -> None:
-    assert attempt(server_mod._milliseconds, value) == shown
+    assert attempt(sdk_elements._milliseconds, value) == shown
 
 
 # =============================================================================
@@ -2242,7 +2244,7 @@ def test_no_copy_says_the_runner_keeps_an_http_apps_code_or_retryable() -> None:
 
     for doc in (
         inspect.getdoc(UIBridgeClient.sdk_control_batch),
-        inspect.getdoc(server_mod._batch_failure_text),
+        inspect.getdoc(sdk_elements._batch_failure_text),
     ):
         flat = " ".join((doc or "").split())
         assert "to its ``error``, ``code`` and ``retryable``" not in flat
@@ -2428,7 +2430,7 @@ def test_a_step_line_with_all_three_surrogate_bounds_stays_about_five_hundred(
 
 
 def test_a_cut_does_not_end_inside_an_escape() -> None:
-    shown = server_mod._shown(chr(0xD800) * 50, 40)
+    shown = render._shown(chr(0xD800) * 50, 40)
     assert len(shown) <= 40
     assert shown.endswith("…")
     body = shown[:-1]
@@ -2461,7 +2463,7 @@ def test_a_label_with_a_backslash_cannot_escape_its_closing_quote(
 def test_the_reports_scope_is_stated_where_the_bounds_are() -> None:
     import inspect
 
-    source = inspect.getsource(server_mod)
+    source = inspect.getsource(sdk_elements)
     assert "Scope of that property, stated exactly" in source
     assert "nor the 17 per-verb tools" in source
 
@@ -2517,7 +2519,7 @@ def test_an_id_that_is_not_text_is_refused_unsent_and_names_its_argument(
 
 @pytest.mark.parametrize("value", [5, None, ["a"], {"a": 1}])
 def test_an_id_that_is_not_a_string_is_refused_by_the_gate(value: Any) -> None:
-    problem = server_mod._route_id_problem("component_id", value)
+    problem = sdk_elements._route_id_problem("component_id", value)
     assert problem == (
         f"component_id must be a string, got {type(value).__name__}. Nothing was sent."
     )
@@ -2621,9 +2623,9 @@ def test_a_result_too_deep_for_any_encoder_says_how_deep() -> None:
     deep: Any = []
     for _ in range(10000):
         deep = [deep]
-    shown = server_mod._json_text(deep, indent=2)
+    shown = sdk_elements._json_text(deep, indent=2)
     assert shown == "[result nested 10001 levels deep: too deeply nested to show]"
-    assert "\n" not in server_mod._result_block(deep)[len("\nResult:\n") :]
+    assert "\n" not in sdk_elements._result_block(deep)[len("\nResult:\n") :]
 
 
 def test_a_result_that_only_the_compact_form_can_print_is_printed_compact(
@@ -2633,7 +2635,7 @@ def test_a_result_that_only_the_compact_form_can_print_is_printed_compact(
     # depends on the interpreter (3.13 no longer raises at a depth 3.12 did), so
     # the indented dump is made to fail outright: the result can then be printed
     # only in the compact form, and must be.
-    real_dump = server_mod._dump_json
+    real_dump = sdk_elements._dump_json
     indents: list[int | None] = []
 
     def indented_dump_too_deep(value: Any, indent: int | None) -> str:
@@ -2642,11 +2644,11 @@ def test_a_result_that_only_the_compact_form_can_print_is_printed_compact(
             raise RecursionError("maximum recursion depth exceeded")
         return real_dump(value, indent)
 
-    monkeypatch.setattr(server_mod, "_dump_json", indented_dump_too_deep)
+    monkeypatch.setattr(sdk_elements, "_dump_json", indented_dump_too_deep)
     deep: Any = {"s": "a b"}
     for _ in range(3):
         deep = [deep]
-    assert server_mod._json_text(deep, indent=2) == '[[[{"s":"a b"}]]]'
+    assert sdk_elements._json_text(deep, indent=2) == '[[[{"s":"a b"}]]]'
     assert indents == [2, None]
 
 
@@ -2780,7 +2782,7 @@ def test_a_cut_backs_up_over_a_broken_escape_and_never_over_a_whole_one(
 ) -> None:
     prefix = "ab"
     text_ = prefix + tail + "ZZZZ"
-    clipped = server_mod._clip_json_text(text_, len(prefix + tail))
+    clipped = sdk_elements._clip_json_text(text_, len(prefix + tail))
     assert clipped == f"{prefix}{kept}... [{len(text_)} chars total]"
 
 
@@ -2788,9 +2790,9 @@ def test_a_cut_backs_up_over_a_broken_escape_and_never_over_a_whole_one(
 def test_every_lone_surrogate_is_written_as_an_escape(code: int) -> None:
     """The low half (U+DC00 to U+DFFF) is as unwritable as the high half."""
     escaped = chr(92) + f"u{code:04x}"
-    assert server_mod._visible(f"a{chr(code)}b") == f"a{escaped}b"
-    assert server_mod._shown(chr(code)) == escaped
-    assert server_mod._json_text({"k": chr(code)}) == '{"k":"' + escaped + '"}'
+    assert render._visible(f"a{chr(code)}b") == f"a{escaped}b"
+    assert render._shown(chr(code)) == escaped
+    assert sdk_elements._json_text({"k": chr(code)}) == '{"k":"' + escaped + '"}'
 
 
 def test_a_component_id_is_one_path_segment_even_with_a_slash(

@@ -587,14 +587,14 @@ FAILURE_PATHS: list[FailurePath] = [
     ),
     # An id that is a path step ('..') passes the schema and is refused by the tool.
     FailurePath(
-        "sdk_component_action: problem",
+        "_sdk_component_action: problem",
         "sdk_component_action",
         {"component_id": "..", "action_id": "time.freeze"},
         {},
         "component_id is '..'",
     ),
     FailurePath(
-        "sdk_element_action: problem",
+        "_sdk_element_action: problem",
         "sdk_element_action",
         {"element_id": "..", "action": "click"},
         {},
@@ -896,7 +896,7 @@ FAILURE_PATHS: list[FailurePath] = [
         "Page was not refreshed: no-op",
     ),
     FailurePath(
-        "sdk_elements: Element list UNKNOWN: the response carried no element list "
+        "_sdk_elements: Element list UNKNOWN: the response carried no element list "
         "(got {}). This is not 'no elements'.",
         "sdk_elements",
         {},
@@ -904,7 +904,7 @@ FAILURE_PATHS: list[FailurePath] = [
         "Element list UNKNOWN: the response carried no element list (got NoneType)",
     ),
     FailurePath(
-        "sdk_elements: Element list UNKNOWN{}: none proven present. {}",
+        "_sdk_elements: Element list UNKNOWN{}: none proven present. {}",
         "sdk_elements",
         {},
         {"/ui-bridge/sdk/elements": ok(["junk"])},
