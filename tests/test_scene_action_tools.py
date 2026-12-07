@@ -2552,6 +2552,27 @@ def test_a_non_string_id_sent_to_the_tool_is_refused_by_the_gate(
     assert runner.requests == []
 
 
+@pytest.mark.parametrize(
+    ("registered", "opening"),
+    [("..", "element_id is '..'"), ("", "element_id is empty")],
+)
+def test_a_ref_that_resolves_to_an_unsendable_id_is_refused_unsent(
+    monkeypatch: pytest.MonkeyPatch, registered: str, opening: str
+) -> None:
+    """The raw ``@eN`` passes the first gate; the id it resolves to is gated again."""
+    refs = agent_view.RefManager()
+    ref = refs.assign(registered)
+    monkeypatch.setattr(runtime, "ref_manager", refs)
+    runner = answering(monkeypatch)
+    is_error, message = dispatch(
+        "sdk_element_action", {"element_id": ref, "action": "click"}
+    )
+    assert is_error is True
+    assert message.startswith(opening)
+    assert "Nothing was sent" in message
+    assert runner.requests == []
+
+
 def nested(depth: int) -> str:
     return "[" * depth + "]" * depth
 
