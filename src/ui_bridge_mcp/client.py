@@ -1489,7 +1489,10 @@ class UIBridgeClient:
         accepts. The answer is the app's ``ControlBatchResponse`` (``results``
         with one entry per step that ran, the counts, and ``error`` / ``code``
         when the batch failed). A failed batch keeps that body as ``data``, so
-        the steps that ran before the failure stay readable.
+        the steps that ran before the failure stay readable, where the runner
+        forwards the app's failed answer whole (a WebSocket app's). It flattens
+        an HTTP app's to its ``error``, ``code`` and ``retryable``, and that
+        failure has no ``results``: which steps ran is then UNKNOWN.
 
         The HTTP timeout outlasts the batch's planned time (see
         ``_control_batch_timeout``): the sum of the waits' ``ms`` and the

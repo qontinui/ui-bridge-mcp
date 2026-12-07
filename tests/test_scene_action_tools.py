@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import re
 from typing import Any
 
 import httpx
@@ -693,7 +694,14 @@ def test_a_websocket_apps_bare_failed_batch_keeps_its_steps(
     assert "  [0] action FAILED: [code=invalid_params] bad n (3ms)" in answer
 
 
-def test_a_batch_the_app_refused_outright_has_no_steps_to_report(
+NO_STEP_RESULTS = (
+    "Per-step results: UNAVAILABLE. This failure carries none, so it does not say "
+    "which steps ran. If the request reached the app, steps before the failure may "
+    "have taken effect: read the app's state before assuming either."
+)
+
+
+def test_a_batch_the_app_refused_outright_says_it_carries_no_step_results(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     refusal = {
@@ -706,7 +714,34 @@ def test_a_batch_the_app_refused_outright_has_no_steps_to_report(
     assert result.isError is True
     assert text(result) == (
         "Error: [code=INVALID_REQUEST status=200] controlBatch request refused: "
-        'carries no "actions" array'
+        f'carries no "actions" array\n{NO_STEP_RESULTS}'
+    )
+
+
+def test_an_http_apps_failed_batch_arrives_without_its_steps_and_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The runner flattens an HTTP app's failed answer to error, code and retryable.
+
+    The batch ran two steps and failed the second (as in the WebSocket tests
+    above), but nothing of that reaches this server: the caller must not read the
+    bare error as a batch that ran nothing, nor an empty one.
+    """
+    flattened = {
+        "success": False,
+        "error": "controlBatch step 1 failed: freeze the scene before stepping it",
+        "code": "time_not_frozen",
+        "retryable": False,
+    }
+    answering(monkeypatch, {BATCH: flattened})
+    result = call("sdk_control_batch", {"steps": STEPS})
+    assert result.isError is True
+    assert text(result) == "\n".join(
+        [
+            "Error: [code=time_not_frozen status=200] controlBatch step 1 failed: "
+            "freeze the scene before stepping it",
+            NO_STEP_RESULTS,
+        ]
     )
 
 
@@ -2035,6 +2070,100 @@ def test_the_tool_is_listed_and_refuses_arguments_it_does_not_read(
     assert tool.inputSchema["required"] == required
     assert tool.inputSchema["additionalProperties"] is False
     assert set(required) <= set(tool.inputSchema["properties"])
+
+
+NEW_TOOLS = ("sdk_component_action", "sdk_element_action", "sdk_control_batch")
+
+
+def listed_tools() -> dict[str, types.Tool]:
+    return {tool.name: tool for tool in asyncio.run(server_mod.list_tools())}
+
+
+def flat_description(name: str) -> str:
+    """A tool's description with its line wrapping undone."""
+    return " ".join((listed_tools()[name].description or "").split())
+
+
+@pytest.mark.parametrize("name", NEW_TOOLS)
+def test_a_new_tool_names_only_tools_this_server_has(name: str) -> None:
+    """The text of a tool, and of each of its properties, sends a caller to real tools."""
+    tools = listed_tools()
+    tool = tools[name]
+    words = (tool.description or "") + json.dumps(tool.inputSchema)
+    named = set(re.findall(r"\b(?:sdk|ui)_[a-z0-9_]+\b", words))
+    assert named - set(tools) == set()
+
+
+def test_the_component_tool_says_where_time_actions_exist_and_ids_come_from() -> None:
+    flat = flat_description("sdk_component_action")
+    assert "sdk_components" not in flat
+    assert (
+        "Its time actions (time.freeze, time.step, time.setWorldTime, time.resume) "
+        "exist only in a non-production build whose app opts into the "
+        "ui-bridge-scene dev time controls; on any other app they are an unknown "
+        "action."
+    ) in flat
+    assert ("The component_id is the ID the app registered the component under") in flat
+    assert "this server has no tool that lists components" in flat
+
+
+def test_the_tools_say_the_runner_gives_up_on_a_call_after_thirty_seconds() -> None:
+    """Past it the call fails while the app may keep running: UNKNOWN, not failed."""
+    tools = listed_tools()
+    timeout = tools["sdk_component_action"].inputSchema["properties"]["timeout_ms"]
+    assert (
+        "The runner gives up on any call to an app after 30 seconds whatever this "
+        "says: an action still running then fails with a timeout error while the "
+        "app may keep running it, so its outcome is UNKNOWN, not failed."
+    ) in timeout["description"]
+    flat = flat_description("sdk_control_batch")
+    assert (
+        "A batch is ONE call to the app, and the runner gives up on any call to an "
+        "app after 30 seconds."
+    ) in flat
+    assert (
+        "A batch still running then fails with a timeout error while the app may "
+        "keep running its steps, so their outcome is UNKNOWN, not failed"
+    ) in flat
+    steps = tools["sdk_control_batch"].inputSchema["properties"]["steps"]
+    properties = steps["items"]["properties"]
+    for key in ("ms", "timeoutMs"):
+        assert "30 seconds" in properties[key]["description"]
+    assert "60000" in properties["ms"]["description"]
+
+
+def test_the_batch_tool_says_what_a_failed_batch_carries_and_where() -> None:
+    flat = flat_description("sdk_control_batch")
+    assert "lists every step that ran" not in flat
+    assert (
+        "It lists the steps that ran only where the app's failed answer reaches "
+        "this server whole, as a WebSocket app's does. An HTTP app's failed batch "
+        "arrives as its error alone, and the reply then says the per-step results "
+        "are UNAVAILABLE: which steps ran, and whether any took effect, is UNKNOWN"
+    ) in flat
+
+
+def test_the_batch_tool_says_its_time_actions_example_needs_the_dev_controls() -> None:
+    assert (
+        "on an app that opted into the dev time controls (see sdk_component_action): "
+        "freeze the scene, set the camera, step one frame, then snapshot:"
+    ) in flat_description("sdk_control_batch")
+
+
+def test_the_batch_tool_says_a_step_cannot_pick_its_own_tab() -> None:
+    assert (
+        "A step runs in the tab its batch was sent to, so a componentAction step "
+        "that carries tabId or targetTabId as a key of its own, with any value, is "
+        "refused as that step and runs nothing."
+    ) in flat_description("sdk_control_batch")
+
+
+@pytest.mark.parametrize("name", ["sdk_component_action", "sdk_element_action"])
+def test_the_action_tools_say_how_much_of_a_result_they_quote(name: str) -> None:
+    flat = flat_description(name)
+    assert "quoted up to 4000 characters" in flat
+    assert "clipped with its real length" in flat
+    assert "narrower params" in flat
 
 
 # =============================================================================
