@@ -2382,7 +2382,7 @@ SURROGATES = chr(0xD800) * 400
 
 
 def as_json_text(body: Any) -> httpx.Response:
-    """``body`` served as JSON TEXT, where a lone surrogate is a ``\ud800`` escape."""
+    """``body`` served as JSON TEXT, where a lone surrogate is a ``\\ud800`` escape."""
     return httpx.Response(
         200,
         content=json.dumps(body).encode("ascii"),
@@ -2572,11 +2572,28 @@ def test_a_result_too_deep_for_any_encoder_says_how_deep() -> None:
     assert "\n" not in server_mod._result_block(deep)[len("\nResult:\n") :]
 
 
-def test_a_result_that_only_the_compact_form_can_print_is_printed_compact() -> None:
-    deep: Any = []
-    for _ in range(1500):
+def test_a_result_that_only_the_compact_form_can_print_is_printed_compact(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Whether the indented encoder runs out of recursion before the compact one
+    # depends on the interpreter (3.13 no longer raises at a depth 3.12 did), so
+    # the indented dump is made to fail outright: the result can then be printed
+    # only in the compact form, and must be.
+    real_dump = server_mod._dump_json
+    indents: list[int | None] = []
+
+    def indented_dump_too_deep(value: Any, indent: int | None) -> str:
+        indents.append(indent)
+        if indent is not None:
+            raise RecursionError("maximum recursion depth exceeded")
+        return real_dump(value, indent)
+
+    monkeypatch.setattr(server_mod, "_dump_json", indented_dump_too_deep)
+    deep: Any = {"s": "a b"}
+    for _ in range(3):
         deep = [deep]
-    assert server_mod._json_text(deep, indent=2) == "[" * 1501 + "]" * 1501
+    assert server_mod._json_text(deep, indent=2) == '[[[{"s":"a b"}]]]'
+    assert indents == [2, None]
 
 
 MALFORMED_DIFFS = [
