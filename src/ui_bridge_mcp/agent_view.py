@@ -6,6 +6,7 @@ from typing import Any
 
 from .client import FIELD_LIMIT
 from .elements import element_state, stated_enabled, stated_visibility
+from .render import _shown
 from .results import is_number as _number
 
 # =============================================================================
@@ -151,12 +152,7 @@ def format_action_error_info(
         return ""
 
     def fmt(value: Any) -> Any:
-        if not bounded:
-            return value
-        # Deferred: server imports this module, and owns the one-line renderer.
-        from .server import _shown
-
-        return _shown(value, FIELD_LIMIT)
+        return _shown(value, FIELD_LIMIT) if bounded else value
 
     def event_message(err: dict[str, Any]) -> Any:
         event = err.get("event", {})

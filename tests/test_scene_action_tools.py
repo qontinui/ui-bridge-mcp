@@ -2307,7 +2307,9 @@ def test_a_failed_batchs_error_and_code_cannot_write_lines_of_the_report(
     lines = text(result).split("\n")
     assert text(result).splitlines() == lines
     assert len(lines) == 3
-    assert lines[0].startswith("Error: [code=X] status=200] ok [code=fine status=200] boom")
+    assert lines[0].startswith(
+        "Error: [code=X] status=200] ok [code=fine status=200] boom"
+    )
     assert lines[1].startswith("Batch FAILED: 1 of 1 steps ran")
     assert lines[2].startswith("  [0] snapshot FAILED")
     assert [line for line in lines if line.startswith("Batch")] == [lines[1]]
@@ -2521,6 +2523,35 @@ def test_an_id_that_is_not_a_string_is_refused_by_the_gate(value: Any) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("name", "arguments", "argument"),
+    [
+        (
+            "sdk_element_action",
+            {"element_id": 5, "action": "click"},
+            "element_id",
+        ),
+        (
+            "sdk_component_action",
+            {"component_id": 5, "action_id": "spin"},
+            "component_id",
+        ),
+    ],
+)
+def test_a_non_string_id_sent_to_the_tool_is_refused_by_the_gate(
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    arguments: dict[str, Any],
+    argument: str,
+) -> None:
+    """Through the dispatcher: an element id is gated before a ref resolves."""
+    runner = answering(monkeypatch)
+    is_error, message = dispatch(name, arguments)
+    assert is_error is True
+    assert message == f"{argument} must be a string, got int. Nothing was sent."
+    assert runner.requests == []
+
+
 def nested(depth: int) -> str:
     return "[" * depth + "]" * depth
 
@@ -2623,7 +2654,11 @@ MALFORMED_DIFFS = [
     ("name", "arguments", "route", "head"),
     [
         pytest.param(
-            "sdk_click", {"element_id": CUBE}, CUBE_ACTION, "Clicked element", id="sdk_click"
+            "sdk_click",
+            {"element_id": CUBE},
+            CUBE_ACTION,
+            "Clicked element",
+            id="sdk_click",
         ),
         pytest.param(
             "sdk_element_action",
@@ -2692,9 +2727,9 @@ def test_the_new_tools_error_diff_text_is_bounded_and_on_one_line(
     answer = text(result)
     assert result.isError is False
     assert "forged line" in answer and "Line two of reason" not in answer
-    assert [line for line in answer.split("\n") if line.startswith("           reason")] == [
-        "           reason: " + "R" * 299 + "…"
-    ]
+    assert [
+        line for line in answer.split("\n") if line.startswith("           reason")
+    ] == ["           reason: " + "R" * 299 + "…"]
     assert "\nforged line" not in answer
     assert len(answer) < 1000
 

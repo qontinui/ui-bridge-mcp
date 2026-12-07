@@ -12,7 +12,6 @@ import asyncio
 import base64
 import json
 import logging
-import re
 from typing import Any
 
 from mcp import types
@@ -53,7 +52,6 @@ from .client import (
     AI_ASSERT_STATES,
     FIELD_LIMIT,
     UIBridgeResponse,
-    _compact,
     _finite_ms,
 )
 from .diff_render import (
@@ -77,6 +75,10 @@ from .media_projection import (
     project_audit_snapshot,
     unread_image_ids,
 )
+from .render import _CUT_ESCAPE as _CUT_ESCAPE
+from .render import SHORT_FIELD_LIMIT as SHORT_FIELD_LIMIT
+from .render import _shown as _shown
+from .render import _visible as _visible
 from .results import ToolResult
 from .results import as_dict as _as_dict
 from .results import as_list as _as_list
@@ -194,7 +196,6 @@ RESULT_LIMIT = 4000
 # action, which ``_error_result`` renders, nor the 17 per-verb tools: both are
 # older and print an app's ``error`` as it came.
 STEP_LABEL_LIMIT = 80
-SHORT_FIELD_LIMIT = 40
 # What a step's answer carries besides what the step did: its verdict, error,
 # code and timing are on the step's own line, and its effect verification (when
 # one was asked for) is a line of its own.
@@ -209,38 +210,6 @@ _STEP_BOOKKEEPING = frozenset(
         "effectVerification",
     }
 )
-
-
-# Characters that would break a one-line rendering or the reply's own encoding.
-# U+0085, U+2028 and U+2029 end a line for ``str.splitlines`` and survive
-# ``ensure_ascii=False``; a lone surrogate is legal JSON text (``"\ud800"``) but
-# cannot be written as UTF-8, so it would fail the whole reply at the transport.
-_UNSHOWABLE = re.compile(r"[\x85\u2028\u2029\ud800-\udfff]")
-# What a JSON text cut mid-escape ends in: a lone backslash, or part of a
-# ``\uXXXX``. The leading pairs are whole ``\\`` escapes, which are not a cut.
-_CUT_ESCAPE = re.compile(r"(?<!\\)(?:\\\\)*(\\(?:u[0-9a-fA-F]{0,3})?)\Z")
-
-
-def _visible(text: str) -> str:
-    """``text`` with the characters above written as ``\\uXXXX`` escapes."""
-    return _UNSHOWABLE.sub(lambda match: f"\\u{ord(match.group()):04x}", text)
-
-
-def _shown(value: Any, limit: int = SHORT_FIELD_LIMIT) -> str:
-    """An app-supplied scalar as ONE line of at most ``limit`` characters.
-
-    The characters ``_visible`` writes as six-character escapes are expanded
-    BEFORE the cut, so the bound counts what is shown. A cut never ends inside
-    an escape.
-    """
-    line = _visible(_compact(value, 1 << 62))
-    if len(line) <= limit:
-        return line
-    kept = line[: limit - 1]
-    cut = _CUT_ESCAPE.search(kept)
-    if cut:
-        kept = kept[: cut.start(1)]
-    return kept + "\u2026"
 
 
 def _quoted(label: str, limit: int) -> str:
@@ -5665,8 +5634,13 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> ToolResult:
             return _component_action_result(component_id, action_id, response.data)
 
         elif name == "sdk_element_action":
-            element_id = runtime.ref_manager.resolve(arguments["element_id"])
+            # The raw argument is gated before a ref is resolved: a non-string
+            # id would otherwise fail inside the ref lookup, not as a refusal.
+            element_id = arguments["element_id"]
             problem = _route_id_problem("element_id", element_id)
+            if not problem:
+                element_id = runtime.ref_manager.resolve(element_id)
+                problem = _route_id_problem("element_id", element_id)
             if problem:
                 return _tool_error(problem)
             action = arguments["action"]
