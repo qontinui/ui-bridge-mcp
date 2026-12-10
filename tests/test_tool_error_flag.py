@@ -1208,6 +1208,43 @@ FAILURE_PATHS: list[FailurePath] = [
         setup=_fresh("baseline_store", _store_with_frames),
     ),
     FailurePath(
+        "_sdk_scenes: No SDK app connected: the runner answered the snapshot from "
+        "its own UI (data.source: runner_ui), which mounts no scenes. What an app "
+        "would mount is UNKNOWN until one connects (see sdk_status).",
+        "sdk_scenes",
+        {},
+        {"/ui-bridge/sdk/snapshot": ok({"elements": [], "source": "runner_ui"})},
+        "No SDK app connected",
+    ),
+    FailurePath(
+        "_sdk_scenes: No mounted scene has sceneId {} ({}; mounted: {}).",
+        "sdk_scenes",
+        {"scene_id": "gone"},
+        {
+            "/ui-bridge/sdk/snapshot": ok(
+                {"source": "sdk_app", "scenes": [{"sceneId": "main", "entities": []}]}
+            )
+        },
+        'No mounted scene has sceneId "gone"',
+    ),
+    FailurePath(
+        "_sdk_scenes: Scenes UNKNOWN: the snapshot ({}) carries a `scenes` value "
+        "that is not a list ({}).",
+        "sdk_scenes",
+        {},
+        {"/ui-bridge/sdk/snapshot": ok({"source": "sdk_app", "scenes": {}})},
+        "Scenes UNKNOWN",
+    ),
+    FailurePath(
+        "_sdk_scenes: Scenes UNKNOWN: the snapshot ({}) carries no `scenes` key. "
+        "The app may not mount a Scene Bridge, or may predate it; this is not a "
+        "reading of 'no scenes'.",
+        "sdk_scenes",
+        {},
+        {"/ui-bridge/sdk/snapshot": ok({"elements": [], "source": "sdk_app"})},
+        "Scenes UNKNOWN",
+    ),
+    FailurePath(
         "call_tool: Unknown tool: {}",
         "no_such_tool",
         {},

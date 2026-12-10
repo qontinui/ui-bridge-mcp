@@ -24,6 +24,7 @@ from . import (
     network,
     page,
     page_eval,
+    scenes,
     snapshot_diff,
     undo,
     visual,
@@ -64,6 +65,7 @@ def compose(
 # Composed in the order their tools are served. Families move out of server.py
 # from the END of its tool list backward, so this list is the served list's tail.
 FAMILIES: tuple[Family, ...] = (
+    scenes.FAMILY,
     ai.FAMILY,
     page.FAMILY,
     analysis.FAMILY,
