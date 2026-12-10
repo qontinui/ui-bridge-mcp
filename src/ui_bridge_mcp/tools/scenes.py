@@ -62,7 +62,8 @@ Reads the `scenes` block of the SDK snapshot (a Scene Bridge app,
 freshness token, then one row per entity (id, elementId, kind, label,
 visibility). At most `max_entities` rows per scene are printed (default 50), and
 each scene says how many it returned of how many it holds (`returned/total`)
-and the cap.
+and the cap. At most 20 scenes are printed per reply; the reply says how many
+more there were (filter with `scene_id`).
 
 Filter with `scene_id` (one scene) and `kind` (entities of one kind). The scene
 itself is the component `scene:<sceneId>` (see sdk_component_action); an
@@ -124,6 +125,30 @@ def _flag(value: Any) -> str:
     return str(value).lower() if isinstance(value, bool) else "unknown"
 
 
+def _world_tick(provenance: dict[str, Any]) -> str:
+    """The world tick, keeping the app's own reason when it sent none."""
+    tick = provenance.get("worldTick")
+    reason = provenance.get("worldClockReason")
+    if tick is None and isinstance(reason, str):
+        return f"null ({_q(reason)})"
+    return count_or_unknown(tick)
+
+
+def _read_cap(arguments: dict[str, Any]) -> int | str:
+    """The per-scene cap, or the reason it is refused.
+
+    The MCP protocol path validates against the listed schema first; an
+    in-process call through ``server.call_tool`` does not, so this is the
+    check that holds on both.
+    """
+    cap: object = arguments.get("max_entities", DEFAULT_MAX_ENTITIES)
+    if isinstance(cap, bool) or not isinstance(cap, int):
+        return f"max_entities must be an integer, got {type(cap).__name__}"
+    if not 1 <= cap <= MAX_ENTITIES_LIMIT:
+        return f"max_entities must be between 1 and {MAX_ENTITIES_LIMIT}, got {cap}"
+    return cap
+
+
 def _scene_header(scene: dict[str, Any]) -> str:
     provenance = scene.get("provenance")
     if not isinstance(provenance, dict):
@@ -133,7 +158,7 @@ def _scene_header(scene: dict[str, Any]) -> str:
         f"Scene {_q(scene.get('sceneId'))}: "
         f"frame {count_or_unknown(provenance.get('frame'))}, "
         f"frozen {_flag(provenance.get('frozen'))}, "
-        f"worldTick {count_or_unknown(provenance.get('worldTick'))}, "
+        f"worldTick {_world_tick(provenance)}, "
         f"token {_q(token) if isinstance(token, str) else 'unknown'}"
     )
 
@@ -179,11 +204,11 @@ def _scene_lines(scene: dict[str, Any], kind: str | None, cap: int) -> list[str]
 async def _sdk_scenes(
     ui_client: UIBridgeClient, name: str, arguments: dict[str, Any]
 ) -> ToolResult:
-    # The listed input schema has already refused a wrong type or an
-    # out-of-range cap: the server validates every call against it.
     scene_id: str | None = arguments.get("scene_id")
     kind: str | None = arguments.get("kind")
-    cap = int(arguments.get("max_entities", DEFAULT_MAX_ENTITIES))
+    cap = _read_cap(arguments)
+    if isinstance(cap, str):
+        return tool_error(f"sdk_scenes: {cap}.")
 
     response = await ui_client.sdk_snapshot()
     if not response.success:
@@ -218,6 +243,8 @@ async def _sdk_scenes(
         selected = [s for s in scenes if s.get("sceneId") == scene_id]
         if not selected:
             mounted = ", ".join(_q(s.get("sceneId")) for s in scenes[:MAX_SCENES])
+            if len(scenes) > MAX_SCENES:
+                mounted += f" (+{len(scenes) - MAX_SCENES} more)"
             return tool_error(
                 f"No mounted scene has sceneId {_q(scene_id)} "
                 f"({_source_phrase(source)}; mounted: {mounted or 'none readable'})."

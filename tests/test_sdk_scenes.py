@@ -55,6 +55,25 @@ def snapshot(**data: Any) -> dict[str, Any]:
     return {"success": True, "data": {"elements": [], **data}}
 
 
+def dispatch(name: str, arguments: dict[str, Any]) -> tuple[bool, str]:
+    """Call ``server.call_tool`` in process, as the SDK's handler does, with no
+    schema validation in front of it: ``(is_error, text)``."""
+
+    async def go() -> tuple[bool, str]:
+        try:
+            result = await server_mod.call_tool(name, arguments)
+        finally:
+            if runtime.client is not None:
+                await runtime.client.close()
+        if isinstance(result, types.CallToolResult):
+            return bool(result.isError), "\n".join(
+                getattr(item, "text", "") for item in result.content
+            )
+        return False, "\n".join(getattr(item, "text", "") for item in result)
+
+    return asyncio.run(go())
+
+
 def test_caps_entities_per_scene_and_reports_returned_over_total(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -216,7 +235,7 @@ def test_a_bad_cap_is_refused_before_any_request(
     result = call("sdk_scenes", {"max_entities": cap})
 
     assert result.isError is True
-    # The listed schema refuses it first; the handler's own check backs it up.
+    # The listed schema refuses it on the protocol path.
     assert any(
         word in text(result)
         for word in ("max_entities", "minimum", "maximum", "integer")
@@ -237,19 +256,78 @@ def test_the_dispatcher_serves_sdk_scenes_by_name(
         {SNAPSHOT: snapshot(source="sdk_app", scenes=[scene("main", [entity(1)])])},
     )
 
-    async def go() -> tuple[bool, str]:
-        try:
-            result = await server_mod.call_tool("sdk_scenes", {"max_entities": 1})
-        finally:
-            if runtime.client is not None:
-                await runtime.client.close()
-        if isinstance(result, types.CallToolResult):
-            return bool(result.isError), "\n".join(
-                getattr(item, "text", "") for item in result.content
-            )
-        return False, "\n".join(getattr(item, "text", "") for item in result)
-
-    is_error, body = asyncio.run(go())
+    is_error, body = dispatch("sdk_scenes", {"max_entities": 1})
 
     assert is_error is False
     assert "entities: 1/1 returned, cap 1" in body
+
+
+@pytest.mark.parametrize("cap", [0, -3, 1001, "5", True])
+def test_a_bad_cap_is_refused_in_process_too(
+    monkeypatch: pytest.MonkeyPatch, cap: Any
+) -> None:
+    """``server.call_tool`` skips the schema, so the handler refuses on its own."""
+    runner = answering(monkeypatch, {SNAPSHOT: snapshot(source="sdk_app", scenes=[])})
+
+    is_error, body = dispatch("sdk_scenes", {"max_entities": cap})
+
+    assert is_error is True
+    assert "max_entities must be" in body
+    assert runner.requests == []
+
+
+def test_more_than_twenty_scenes_are_capped_and_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scenes = [scene(f"s{n}", [entity(1)]) for n in range(30)]
+    answering(monkeypatch, {SNAPSHOT: snapshot(source="sdk_app", scenes=scenes)})
+
+    body = text(call("sdk_scenes", {}))
+
+    assert "20/30 scenes returned" in body
+    assert body.count('Scene "s') == 20
+    assert "10 more scenes not shown" in body
+
+
+def test_a_scene_id_miss_counts_the_mounted_scenes_it_does_not_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scenes = [scene(f"s{n}", []) for n in range(30)]
+    answering(monkeypatch, {SNAPSHOT: snapshot(source="sdk_app", scenes=scenes)})
+
+    result = call("sdk_scenes", {"scene_id": "nope"})
+
+    assert result.isError is True
+    assert '"s19" (+10 more)' in text(result)
+
+
+def test_unreadable_entries_and_missing_parts_read_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    no_provenance = {"sceneId": "bare", "entities": "not-a-list"}
+    mixed = scene("mixed", [entity(1)])
+    mixed["entities"] += ["junk", 7]
+    answering(
+        monkeypatch,
+        {SNAPSHOT: snapshot(source="sdk_app", scenes=[no_provenance, mixed, "x"])},
+    )
+
+    body = text(call("sdk_scenes", {}))
+
+    assert "1 unreadable scene entries skipped" in body
+    assert 'Scene "bare": provenance UNKNOWN (absent)' in body
+    assert "entities: UNKNOWN (the scene carries no entities list)" in body
+    assert "entities: 1/1 returned, cap 50; 2 unreadable entries skipped" in body
+
+
+def test_a_null_world_tick_keeps_the_apps_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clockless = scene("main", [])
+    clockless["provenance"]["worldTick"] = None
+    clockless["provenance"]["worldClockReason"] = "no-world-clock"
+    answering(monkeypatch, {SNAPSHOT: snapshot(source="sdk_app", scenes=[clockless])})
+
+    body = text(call("sdk_scenes", {}))
+
+    assert 'worldTick null ("no-world-clock")' in body

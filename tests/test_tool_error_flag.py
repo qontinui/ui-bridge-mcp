@@ -938,8 +938,7 @@ FAILURE_PATHS: list[FailurePath] = [
     ),
     *[
         FailurePath(
-            "_element_screenshot: Element '{}' not found in "
-            "snapshot.",
+            "_element_screenshot: Element '{}' not found in snapshot.",
             tool,
             {"element_id": "gone", "target": "web"},
             {snapshot: ok({"elements": [{"id": "other"}]})},
@@ -952,8 +951,7 @@ FAILURE_PATHS: list[FailurePath] = [
     ],
     *[
         FailurePath(
-            "_element_screenshot: Element '{}' has no "
-            "bounding rect.",
+            "_element_screenshot: Element '{}' has no bounding rect.",
             tool,
             {"element_id": "box", "target": "web"},
             {
@@ -1243,6 +1241,15 @@ FAILURE_PATHS: list[FailurePath] = [
         {},
         {"/ui-bridge/sdk/snapshot": ok({"elements": [], "source": "sdk_app"})},
         "Scenes UNKNOWN",
+    ),
+    FailurePath(
+        # JSON Schema's `integer` admits 5.0, so the protocol path reaches the
+        # handler's own cap check with a float.
+        "_sdk_scenes: sdk_scenes: {}.",
+        "sdk_scenes",
+        {"max_entities": 5.0},
+        {"/ui-bridge/sdk/snapshot": ok({"source": "sdk_app", "scenes": []})},
+        "sdk_scenes: max_entities must be an integer, got float",
     ),
     FailurePath(
         "call_tool: Unknown tool: {}",

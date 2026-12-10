@@ -64,6 +64,8 @@ def compose(
 
 # Composed in the order their tools are served. Families move out of server.py
 # from the END of its tool list backward, so this list is the served list's tail.
+# A family that was never in server.py (scenes) is placed at the head, so its
+# tools are served straight after the last tool server.py still declares.
 FAMILIES: tuple[Family, ...] = (
     scenes.FAMILY,
     ai.FAMILY,
