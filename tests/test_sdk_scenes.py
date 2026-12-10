@@ -10,9 +10,14 @@ relays the snapshot under ``data`` and labels who answered it ``data.source``
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
+from mcp import types
+
+import ui_bridge_mcp.runtime as runtime
+import ui_bridge_mcp.server as server_mod
 
 from .mcp_session import answering, call, call_in_session, text
 
@@ -217,3 +222,34 @@ def test_a_bad_cap_is_refused_before_any_request(
         for word in ("max_entities", "minimum", "maximum", "integer")
     )
     assert runner.requests == []
+
+
+def test_the_dispatcher_serves_sdk_scenes_by_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Enter where the population enters: ``server.call_tool`` by its bare name.
+
+    The decorator returns the function unchanged, so this is the same callable
+    the SDK's ``tools/call`` handler hands a request to.
+    """
+    answering(
+        monkeypatch,
+        {SNAPSHOT: snapshot(source="sdk_app", scenes=[scene("main", [entity(1)])])},
+    )
+
+    async def go() -> tuple[bool, str]:
+        try:
+            result = await server_mod.call_tool("sdk_scenes", {"max_entities": 1})
+        finally:
+            if runtime.client is not None:
+                await runtime.client.close()
+        if isinstance(result, types.CallToolResult):
+            return bool(result.isError), "\n".join(
+                getattr(item, "text", "") for item in result.content
+            )
+        return False, "\n".join(getattr(item, "text", "") for item in result)
+
+    is_error, body = asyncio.run(go())
+
+    assert is_error is False
+    assert "entities: 1/1 returned, cap 1" in body
