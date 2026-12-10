@@ -6,9 +6,9 @@ into the list ``list_tools`` serves and the table ``call_tool`` dispatches
 through, and refuses at import a duplicate name, a tool nobody answers, or a
 handler for a tool nobody lists. A family is added by placing it in
 ``FAMILIES`` where its tools are served: a family moved out of server.py goes
-at the head, straight after ``scenes`` (families leave server.py from the end
-of its tool list backward), and ``scenes``, which was never in server.py,
-stays first; nothing is registered by side effect, so a module that is never
+at the very head, ahead of every family already here (families leave
+server.py from the end of its tool list backward), so the served list does
+not change; nothing is registered by side effect, so a module that is never
 listed here cannot drop its tools silently.
 """
 
@@ -67,8 +67,9 @@ def compose(
 
 # Composed in the order their tools are served. Families move out of server.py
 # from the END of its tool list backward, so this list is the served list's tail.
-# A family that was never in server.py (scenes) is placed at the head, so its
-# tools are served straight after the last tool server.py still declares.
+# A new family that was never in server.py (scenes) was placed where it is
+# served, straight after the tools server.py declared when it was added; a
+# later move goes ahead of it, so it does not move.
 FAMILIES: tuple[Family, ...] = (
     scenes.FAMILY,
     ai.FAMILY,

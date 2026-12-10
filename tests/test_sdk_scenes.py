@@ -272,7 +272,8 @@ def test_a_bad_cap_is_refused_in_process_too(
     is_error, body = dispatch("sdk_scenes", {"max_entities": cap})
 
     assert is_error is True
-    assert "max_entities must be" in body
+    # Returned by the handler, not raised into the dispatcher's "Error: …".
+    assert body.startswith("sdk_scenes: max_entities must be")
     assert runner.requests == []
 
 
