@@ -129,23 +129,33 @@ def _world_tick(provenance: dict[str, Any]) -> str:
     """The world tick, keeping the app's own reason when it sent none."""
     tick = provenance.get("worldTick")
     reason = provenance.get("worldClockReason")
-    if tick is None and isinstance(reason, str):
+    # Only an explicit null carries the app's reason; an absent key is unknown.
+    if "worldTick" in provenance and tick is None and isinstance(reason, str):
         return f"null ({_q(reason)})"
     return count_or_unknown(tick)
 
 
-def _read_cap(arguments: dict[str, Any]) -> int | str:
-    """The per-scene cap, or the reason it is refused.
+def _read_cap(arguments: dict[str, Any]) -> int:
+    """The per-scene cap; a ValueError names why one is refused.
 
-    The MCP protocol path validates against the listed schema first; an
-    in-process call through ``server.call_tool`` does not, so this is the
-    check that holds on both.
+    The MCP protocol path validates against the listed schema first, so only
+    an in-process call through ``server.call_tool`` (which skips the schema)
+    gets here with a bad cap; the dispatcher turns the error into an isError
+    result.
     """
     cap: object = arguments.get("max_entities", DEFAULT_MAX_ENTITIES)
+    # JSON Schema's `integer` admits an integral float (5.0), so the tool does.
+    if isinstance(cap, float) and cap.is_integer():
+        cap = int(cap)
     if isinstance(cap, bool) or not isinstance(cap, int):
-        return f"max_entities must be an integer, got {type(cap).__name__}"
+        raise ValueError(
+            f"sdk_scenes: max_entities must be an integer, got {type(cap).__name__}"
+        )
     if not 1 <= cap <= MAX_ENTITIES_LIMIT:
-        return f"max_entities must be between 1 and {MAX_ENTITIES_LIMIT}, got {cap}"
+        raise ValueError(
+            f"sdk_scenes: max_entities must be between 1 and "
+            f"{MAX_ENTITIES_LIMIT}, got {cap}"
+        )
     return cap
 
 
@@ -207,8 +217,6 @@ async def _sdk_scenes(
     scene_id: str | None = arguments.get("scene_id")
     kind: str | None = arguments.get("kind")
     cap = _read_cap(arguments)
-    if isinstance(cap, str):
-        return tool_error(f"sdk_scenes: {cap}.")
 
     response = await ui_client.sdk_snapshot()
     if not response.success:
@@ -242,12 +250,18 @@ async def _sdk_scenes(
     if scene_id is not None:
         selected = [s for s in scenes if s.get("sceneId") == scene_id]
         if not selected:
-            mounted = ", ".join(_q(s.get("sceneId")) for s in scenes[:MAX_SCENES])
+            mounted = (
+                ", ".join(_q(s.get("sceneId")) for s in scenes[:MAX_SCENES])
+                or "none readable"
+            )
             if len(scenes) > MAX_SCENES:
                 mounted += f" (+{len(scenes) - MAX_SCENES} more)"
+            skipped = len(raw_scenes) - len(scenes)
+            if skipped:
+                mounted += f"; {skipped} unreadable scene entries skipped"
             return tool_error(
                 f"No mounted scene has sceneId {_q(scene_id)} "
-                f"({_source_phrase(source)}; mounted: {mounted or 'none readable'})."
+                f"({_source_phrase(source)}; mounted: {mounted})."
             )
         scenes = selected
 

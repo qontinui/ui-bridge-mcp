@@ -331,3 +331,46 @@ def test_a_null_world_tick_keeps_the_apps_reason(
     body = text(call("sdk_scenes", {}))
 
     assert 'worldTick null ("no-world-clock")' in body
+
+
+def test_an_integral_float_cap_is_taken_as_an_integer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """JSON Schema's ``integer`` admits 5.0, so the tool takes it as 5."""
+    entities = [entity(n) for n in range(10)]
+    answering(
+        monkeypatch,
+        {SNAPSHOT: snapshot(source="sdk_app", scenes=[scene("main", entities)])},
+    )
+
+    result = call("sdk_scenes", {"max_entities": 5.0})
+
+    assert result.isError is False
+    assert "entities: 5/10 returned, cap 5" in text(result)
+
+
+def test_an_absent_world_tick_is_unknown_even_with_a_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    partial = scene("main", [])
+    partial["provenance"] = {"worldClockReason": "no-world-clock"}
+    answering(monkeypatch, {SNAPSHOT: snapshot(source="sdk_app", scenes=[partial])})
+
+    body = text(call("sdk_scenes", {}))
+
+    assert (
+        'Scene "main": frame unknown, frozen unknown, worldTick unknown, '
+        "token unknown" in body
+    )
+
+
+def test_a_scene_id_miss_with_no_readable_scene_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answering(monkeypatch, {SNAPSHOT: snapshot(source="sdk_app", scenes=["junk", 3])})
+
+    result = call("sdk_scenes", {"scene_id": "main"})
+
+    assert result.isError is True
+    assert "mounted: ; 2 unreadable scene entries skipped" not in text(result)
+    assert "mounted: none readable; 2 unreadable scene entries skipped" in text(result)

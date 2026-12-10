@@ -1243,15 +1243,6 @@ FAILURE_PATHS: list[FailurePath] = [
         "Scenes UNKNOWN",
     ),
     FailurePath(
-        # JSON Schema's `integer` admits 5.0, so the protocol path reaches the
-        # handler's own cap check with a float.
-        "_sdk_scenes: sdk_scenes: {}.",
-        "sdk_scenes",
-        {"max_entities": 5.0},
-        {"/ui-bridge/sdk/snapshot": ok({"source": "sdk_app", "scenes": []})},
-        "sdk_scenes: max_entities must be an integer, got float",
-    ),
-    FailurePath(
         "call_tool: Unknown tool: {}",
         "no_such_tool",
         {},
