@@ -111,6 +111,7 @@ request whose `Host` is neither a loopback name with the runner's bound port nor
 | `sdk_status` | Check SDK connection status |
 | `sdk_elements` | Get all elements from the connected app |
 | `sdk_snapshot` | Get a full UI snapshot from the connected app |
+| `sdk_scenes` | List the 3D scenes the connected SDK app has mounted, with a bounded set of entity rows per scene (`scene_id`, `kind`, `max_entities` filter and cap) |
 | `sdk_click` | Click an element by ID, optionally at a `position` inside it (CSS px from its border-box top-left; the centre when omitted), with an optional `click_count` and `hold_duration` |
 | `sdk_type` | Type into an element by ID |
 
