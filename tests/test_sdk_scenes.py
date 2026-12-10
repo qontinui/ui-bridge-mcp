@@ -262,7 +262,7 @@ def test_the_dispatcher_serves_sdk_scenes_by_name(
     assert "entities: 1/1 returned, cap 1" in body
 
 
-@pytest.mark.parametrize("cap", [0, -3, 1001, "5", True])
+@pytest.mark.parametrize("cap", [0, -3, 1001, "5", True, 5.5])
 def test_a_bad_cap_is_refused_in_process_too(
     monkeypatch: pytest.MonkeyPatch, cap: Any
 ) -> None:

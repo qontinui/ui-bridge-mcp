@@ -4,9 +4,11 @@ Each family module exports ``FAMILY``: its ``types.Tool`` entries and the
 handler that answers each one. ``compose`` joins them, in ``FAMILIES`` order,
 into the list ``list_tools`` serves and the table ``call_tool`` dispatches
 through, and refuses at import a duplicate name, a tool nobody answers, or a
-handler for a tool nobody lists. A family moved out of server.py is added at
-the end of ``FAMILIES``, and a new family that was never in server.py at the
-head (see the comment there); nothing is registered by side effect, so a module that is never
+handler for a tool nobody lists. A family is added by placing it in
+``FAMILIES`` where its tools are served: a family moved out of server.py goes
+at the head, straight after ``scenes`` (families leave server.py from the end
+of its tool list backward), and ``scenes``, which was never in server.py,
+stays first; nothing is registered by side effect, so a module that is never
 listed here cannot drop its tools silently.
 """
 

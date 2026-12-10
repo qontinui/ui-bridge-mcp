@@ -31,6 +31,7 @@ import ui_bridge_mcp.agent_view as agent_view
 import ui_bridge_mcp.runtime as runtime
 import ui_bridge_mcp.server as server_mod
 import ui_bridge_mcp.tools as tools_pkg
+import ui_bridge_mcp.tools.scenes as scenes_mod
 from ui_bridge_mcp import results
 from ui_bridge_mcp.client import UIBridgeResponse
 from ui_bridge_mcp.screenshot import BaselineStore, DeltaEncoder
@@ -1241,6 +1242,16 @@ FAILURE_PATHS: list[FailurePath] = [
         {},
         {"/ui-bridge/sdk/snapshot": ok({"elements": [], "source": "sdk_app"})},
         "Scenes UNKNOWN",
+    ),
+    FailurePath(
+        # The listed schema still says 1000; a lower limit in the handler is
+        # the one way the protocol path reaches the handler's own refusal.
+        "_sdk_scenes: sdk_scenes: {}.",
+        "sdk_scenes",
+        {"max_entities": 50},
+        {"/ui-bridge/sdk/snapshot": ok({"source": "sdk_app", "scenes": []})},
+        "sdk_scenes: max_entities must be between 1 and 10, got 50",
+        setup=lambda mp: mp.setattr(scenes_mod, "MAX_ENTITIES_LIMIT", 10),
     ),
     FailurePath(
         "call_tool: Unknown tool: {}",

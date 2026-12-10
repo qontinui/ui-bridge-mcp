@@ -135,27 +135,23 @@ def _world_tick(provenance: dict[str, Any]) -> str:
     return count_or_unknown(tick)
 
 
-def _read_cap(arguments: dict[str, Any]) -> int:
-    """The per-scene cap; a ValueError names why one is refused.
+def _read_cap(arguments: dict[str, Any]) -> int | str:
+    """The per-scene cap, or why it is refused.
 
-    The MCP protocol path validates against the listed schema first, so only
-    an in-process call through ``server.call_tool`` (which skips the schema)
-    gets here with a bad cap; the dispatcher turns the error into an isError
-    result.
+    The MCP protocol path validates against the listed schema first, so an
+    in-process call through ``server.call_tool`` (which skips the schema) is
+    what usually gets here with a bad cap. A refusal is an argument error, not
+    a crash, so it is returned rather than raised into the dispatcher's
+    catch-all.
     """
     cap: object = arguments.get("max_entities", DEFAULT_MAX_ENTITIES)
     # JSON Schema's `integer` admits an integral float (5.0), so the tool does.
     if isinstance(cap, float) and cap.is_integer():
         cap = int(cap)
     if isinstance(cap, bool) or not isinstance(cap, int):
-        raise ValueError(
-            f"sdk_scenes: max_entities must be an integer, got {type(cap).__name__}"
-        )
+        return f"max_entities must be an integer, got {type(cap).__name__}"
     if not 1 <= cap <= MAX_ENTITIES_LIMIT:
-        raise ValueError(
-            f"sdk_scenes: max_entities must be between 1 and "
-            f"{MAX_ENTITIES_LIMIT}, got {cap}"
-        )
+        return f"max_entities must be between 1 and {MAX_ENTITIES_LIMIT}, got {cap}"
     return cap
 
 
@@ -217,6 +213,8 @@ async def _sdk_scenes(
     scene_id: str | None = arguments.get("scene_id")
     kind: str | None = arguments.get("kind")
     cap = _read_cap(arguments)
+    if isinstance(cap, str):
+        return tool_error(f"sdk_scenes: {cap}.")
 
     response = await ui_client.sdk_snapshot()
     if not response.success:
