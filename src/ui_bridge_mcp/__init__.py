@@ -3,4 +3,7 @@
 import importlib.metadata
 
 # The version lives only in pyproject.toml; the installed metadata carries it.
-__version__ = importlib.metadata.version("ui-bridge-mcp")
+try:
+    __version__ = importlib.metadata.version("ui-bridge-mcp")
+except importlib.metadata.PackageNotFoundError:  # an uninstalled src tree
+    __version__ = "0+unknown"

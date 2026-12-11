@@ -18,7 +18,7 @@ PUBLISH = WORKFLOWS / "publish-pypi.yml"
 CI = WORKFLOWS / "qontinui-ci.yml"
 
 PUBLISH_PIN = "pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086"
-_JOB_HEADER = re.compile(r"^  [a-z][a-z-]*:\s*$", re.MULTILINE)
+_JOB_HEADER = re.compile(r"^  [A-Za-z_][A-Za-z0-9_-]*:\s*$", re.MULTILINE)
 
 
 def _text() -> str:
