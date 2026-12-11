@@ -35,6 +35,9 @@ on:
       - 'merge-candidate-spec/**'
       - 'merge-candidate-batch/**'
   pull_request:
+  # publish-pypi.yml runs this suite at the tagged commit (its verify-ci job).
+  # A caller does not narrow the `push:` trigger above.
+  workflow_call:
 jobs:
   test:
     runs-on: ubuntu-latest
