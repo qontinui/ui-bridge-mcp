@@ -2,6 +2,8 @@
 
 Thanks for your interest in contributing to qontinui. This document explains how to submit changes and what you're agreeing to when you do.
 
+**Outside pull requests are not accepted at present.** Every change to this repository comes from a branch of this repository, pushed by the maintainer or the maintainer's automation, and a pull request from a fork will not be merged. The terms and steps below are the ones that apply if outside contributions open.
+
 ## License: MIT
 
 This project is licensed under the **MIT License** (`MIT`). The full text is in [`LICENSE`](LICENSE).
