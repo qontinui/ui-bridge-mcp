@@ -448,11 +448,28 @@ def _is_style_audit(data: Any) -> bool:
     verdict whatever it carries.
     """
     report = as_dict(data)
+    counts = _style_outcome_counts(report)
     return (
         report.get("mode") == "style-guide"
         and report.get("outcome") in _STYLE_OUTCOMES
-        and _style_outcome_counts(report) is not None
+        and counts is not None
+        and report.get("outcome") == _style_folded_outcome(counts)
     )
+
+
+def _style_folded_outcome(counts: dict[str, Any]) -> str:
+    """The outcome ``counts`` fold to (SDK ``foldOutcomes``): any failed is failed,
+    else any unknown -- or no result at all (``no_results``) -- is unknown, else passed.
+
+    A report whose ``outcome`` disagrees with its own counts contradicts itself and
+    is not read as a verdict: a payload saying ``passed`` over failed rows, or over
+    no rows, must never render PASSED.
+    """
+    if counts["failed"]:
+        return "failed"
+    if counts["unknown"] or not (counts["passed"] or counts["failed"] or counts["unknown"]):
+        return "unknown"
+    return "passed"
 
 
 def _style_unknown_codes(report: dict[str, Any]) -> str:

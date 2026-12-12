@@ -668,6 +668,36 @@ def test_style_guide_mode_missing_outcome_says_so(
         assert "Outcome:" not in text
 
 
+def test_style_guide_outcome_contradicting_its_counts_is_never_passed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An ``outcome`` its own ``outcomeCounts`` do not fold to is no verdict.
+
+    ``passed`` over failed or unknown rows, or over no rows at all (an empty
+    fold is ``unknown(no_results)``), must never render PASSED.
+    """
+    for report in (
+        {**_AUDIT, "outcome": "passed", "outcomeCounts": {"passed": 0, "failed": 2, "unknown": 1}},
+        {**_AUDIT, "outcome": "passed", "outcomeCounts": {"passed": 3, "failed": 0, "unknown": 1}},
+        {**_AUDIT, "outcome": "passed", "outcomeCounts": {"passed": 0, "failed": 0, "unknown": 0}},
+        {**_AUDIT, "outcome": "unknown", "outcomeCounts": {"passed": 1, "failed": 1, "unknown": 1}},
+    ):
+        monkeypatch.setattr(
+            runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        )
+        text, is_error = _call("sdk_design_audit", {})
+        assert is_error, report
+        assert "Outcome: PASSED" not in text
+        assert "missing or malformed" in text
+
+        monkeypatch.setattr(
+            runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        )
+        text, _ = _call("sdk_design_review", _REVIEW_ARGS)
+        assert "Style audit: UNKNOWN" in text, report
+        assert "Outcome: PASSED" not in text
+
+
 def test_unknown_mode_with_counts_stays_unknown(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
