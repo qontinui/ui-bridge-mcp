@@ -1601,7 +1601,7 @@
  },
  {
   "name": "sdk_ai_assert",
-  "description": "Assert that an element is in a state.\n\nFinds the element by ID or description and checks the state. A failed\nassertion returns an error carrying the SDK's failure reason and code.\nExample: assert 'error message' is 'hidden'\n\nWith no SDK app connected, the runner checks its own UI instead, and reads\nthe assertion as a sentence: a description containing \"no\", \"not\" or a state\nword can then be read as a different assertion.",
+  "description": "Assert that an element is in a state.\n\nFinds the element by ID or description and checks the state. A failed\nassertion returns an error carrying the SDK's failure reason and code. An\nassertion the SDK could not measure returns an UNKNOWN error naming its\nUnknownCode: it is neither a pass nor a failure of the page.\nExample: assert 'error message' is 'hidden'\n\nWith no SDK app connected, the runner checks its own UI instead, and reads\nthe assertion as a sentence: a description containing \"no\", \"not\" or a state\nword can then be read as a different assertion.",
   "inputSchema": {
    "type": "object",
    "properties": {

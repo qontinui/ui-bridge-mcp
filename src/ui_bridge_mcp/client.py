@@ -86,9 +86,11 @@ MAX_CACHE_ERROR_BODY_BYTES = 64 * 1024
 # order: the twin of the ui-bridge SDK's
 # ``packages/ui-bridge/src/observation/observation.ts`` ``UNKNOWN_CODES``, and
 # of qontinui-schemas ``rust-vision-core/src/observation.rs``
-# ``UnknownCode::ALL`` (16 members in both; the last seven landed in schemas
-# with qontinui-schemas#264). A code outside it still renders as
-# UNKNOWN with the code it carried (``timeline.render_unknown``), flagged as
+# ``UnknownCode::ALL`` (23 members in both; qontinui-schemas#264 landed the
+# seven timeline codes ``frontier_open`` .. ``no_event_before_timeout``, and
+# the seven after them, ``no_results`` .. ``hit_test_unmeasurable``, followed
+# in both). A code outside it still renders as UNKNOWN with the code it
+# carried (``timeline.render_unknown``), flagged as
 # one this server does not know, never as an error.
 UNKNOWN_CODES: tuple[str, ...] = (
     "app_unreachable",
@@ -107,6 +109,13 @@ UNKNOWN_CODES: tuple[str, ...] = (
     "to_node_unobserved",
     "performance_observer_unsupported",
     "no_event_before_timeout",
+    "no_results",
+    "no_expectation",
+    "not_attempted_destructive",
+    "not_attempted_write",
+    "not_attempted_by_policy",
+    "not_reported",
+    "hit_test_unmeasurable",
 )
 
 

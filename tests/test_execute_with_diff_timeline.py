@@ -43,6 +43,18 @@ NEW_CODES = (
     "no_event_before_timeout",
 )
 
+# The seven UnknownCode members after them, which the SDK's three-state
+# assertion results and the schemas twin carry (``UnknownCode::ALL``, 23).
+ASSERTION_CODES = (
+    "no_results",
+    "no_expectation",
+    "not_attempted_destructive",
+    "not_attempted_write",
+    "not_attempted_by_policy",
+    "not_reported",
+    "hit_test_unmeasurable",
+)
+
 
 def _prov(unmeasured: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     return {
@@ -275,13 +287,15 @@ def test_unknown_codes_mirror_the_sdk_closed_set() -> None:
         "needs_multi_frame_input",
         "stale_input",
         *NEW_CODES,
+        *ASSERTION_CODES,
     )
+    assert len(UNKNOWN_CODES) == 23
     assert CODE_APP_UNREACHABLE in UNKNOWN_CODES
     assert CODE_PRODUCER_FAILED in UNKNOWN_CODES
 
 
 def test_unknown_codes_comment_names_both_twins() -> None:
-    """The comment names the SDK and schemas twins, which both carry all 16 codes.
+    """The comment names the SDK and schemas twins, which both carry all 23 codes.
 
     qontinui-schemas#264 landed the seven timeline codes in ``UnknownCode::ALL``,
     so the comment must no longer say schemas main lacks them.

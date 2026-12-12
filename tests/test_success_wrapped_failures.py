@@ -25,14 +25,14 @@ def ok(data: Any) -> dict[str, Any]:
 
 
 # =============================================================================
-# sdk_ai_assert: a failed assertion is passed:false inside a success envelope
+# sdk_ai_assert: the SDK's three-state verdict, read from a success envelope
 # =============================================================================
 
 ASSERT = "/ui-bridge/sdk/ai/assert"
 
 # ui-bridge ai/assertions.ts assert(): the not-found result, as the SDK sends it.
 FAILED_ASSERTION = {
-    "passed": False,
+    "outcome": "failed",
     "target": "Save button",
     "targetDescription": "Save button",
     "expected": True,
@@ -60,7 +60,7 @@ def test_failed_assertion_carries_reason_and_code(
 
 
 def test_passed_assertion_states_the_claim(monkeypatch: pytest.MonkeyPatch) -> None:
-    answering(monkeypatch, {ASSERT: ok({"passed": True, "actual": True})})
+    answering(monkeypatch, {ASSERT: ok({"outcome": "passed", "actual": True})})
     result = call("sdk_ai_assert", {"text": "Save button", "state": "hidden"})
     assert result.isError is False
     assert text(result) == "Assertion passed: 'Save button' is hidden"
@@ -70,6 +70,7 @@ def test_passed_assertion_states_the_claim(monkeypatch: pytest.MonkeyPatch) -> N
 def test_unreadable_assertion_verdict_is_unknown_not_a_pass(
     passed: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Neither ``outcome`` nor a boolean ``passed``: UNKNOWN, never a pass."""
     data: dict[str, Any] = {"target": "Save button"}
     if passed is not None:
         data["passed"] = passed
@@ -80,6 +81,126 @@ def test_unreadable_assertion_verdict_is_unknown_not_a_pass(
         "Assertion result UNKNOWN: expected 'Save button' is visible"
     )
     assert "This is not a pass." in text(result)
+
+
+@pytest.mark.parametrize("outcome", ["maybe", 1, True, ""])
+def test_an_outcome_this_server_does_not_know_is_unknown(
+    outcome: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An ``outcome`` outside the three is UNKNOWN even beside ``passed: true``."""
+    answering(monkeypatch, {ASSERT: ok({"outcome": outcome, "passed": True})})
+    result = call("sdk_ai_assert", {"text": "Save button", "state": "visible"})
+    assert result.isError is True
+    assert text(result).startswith(
+        "Assertion result UNKNOWN: expected 'Save button' is visible, but the "
+        "response carried an outcome this server does not know"
+    )
+
+
+def test_unknown_outcome_is_an_unknown_error_naming_its_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Three-state ``outcome: 'unknown'`` with its ``code``: not a pass, not failed."""
+    data = {
+        "outcome": "unknown",
+        "code": "not_attempted_by_policy",
+        "failureReason": "The value is behind a data-bridge-redact boundary",
+    }
+    answering(monkeypatch, {ASSERT: ok(data)})
+    result = call("sdk_ai_assert", {"text": "Save button", "state": "visible"})
+    assert result.isError is True
+    assert text(result) == (
+        "Assertion result UNKNOWN [code=not_attempted_by_policy]: expected "
+        "'Save button' is visible, but the SDK could not measure it. This is not "
+        "a pass, and not a failure of the page.\n"
+        "  Reason: The value is behind a data-bridge-redact boundary"
+    )
+
+
+def test_legacy_unmeasured_outcome_is_unknown_not_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The shipped SDKs' ``outcome: 'unmeasured'`` (with ``passed: false``).
+
+    Rendering it as a failure is the collapse plan
+    2026-11-06-no-verification-instrument-reads-an-absence-as-a-pass removes:
+    the SDK could not measure the value, so the page did not fail. Phase 5b
+    deletes this shim (and the test) once both apps pin the three-state SDK.
+    """
+    data = {
+        "outcome": "unmeasured",
+        "passed": False,
+        "unmeasured": {"code": "input_missing", "detail": "no live DOM node"},
+        "failureCode": "UB-OBS-NO-NODE",
+    }
+    answering(monkeypatch, {ASSERT: ok(data)})
+    result = call("sdk_ai_assert", {"text": "Save button", "state": "visible"})
+    assert result.isError is True
+    assert text(result) == (
+        "Assertion result UNKNOWN [code=input_missing]: expected 'Save button' is "
+        "visible, but the SDK could not measure it. This is not a pass, and not a "
+        "failure of the page.\n"
+        "  Reason: no live DOM node"
+    )
+    assert "Assertion failed" not in text(result)
+
+
+@pytest.mark.parametrize(
+    ("data", "code"),
+    [
+        ({"outcome": "unknown"}, "absent"),
+        ({"outcome": "unmeasured", "passed": False}, "absent"),
+        (
+            {"outcome": "unknown", "code": "made_up"},
+            "made_up [not an UnknownCode this server knows]",
+        ),
+    ],
+    ids=["unknown-no-code", "unmeasured-no-code", "foreign-code"],
+)
+def test_unknown_without_a_known_code_still_says_unknown(
+    data: dict[str, Any], code: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answering(monkeypatch, {ASSERT: ok(data)})
+    result = call("sdk_ai_assert", {"text": "Save button", "state": "visible"})
+    assert result.isError is True
+    assert text(result).startswith(f"Assertion result UNKNOWN [code={code}]: ")
+
+
+def test_legacy_two_state_pass_is_a_pass_labelled_two_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An SDK predating ``outcome``: its ``passed: true`` stays a pass, labelled."""
+    answering(monkeypatch, {ASSERT: ok({"passed": True, "actual": True})})
+    result = call("sdk_ai_assert", {"text": "Save button", "state": "visible"})
+    assert result.isError is False
+    assert text(result) == (
+        "Assertion passed (two-state SDK: it cannot report unknown): "
+        "'Save button' is visible"
+    )
+
+
+def test_legacy_two_state_failure_is_a_failure_labelled_two_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    legacy = {k: v for k, v in FAILED_ASSERTION.items() if k != "outcome"}
+    answering(monkeypatch, {ASSERT: ok({**legacy, "passed": False})})
+    result = call("sdk_ai_assert", {"text": "Save button", "state": "visible"})
+    assert result.isError is True
+    assert text(result).startswith(
+        "Assertion failed (two-state SDK: it cannot report unknown): "
+        "[code=UB-ASSERT-NOT-FOUND] expected 'Save button' is visible\n"
+        "  Reason: Element could not be found"
+    )
+
+
+def test_outcome_governs_over_a_contradicting_passed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The boolean is read only when no ``outcome`` is present."""
+    answering(monkeypatch, {ASSERT: ok({"outcome": "failed", "passed": True})})
+    result = call("sdk_ai_assert", {"text": "Save button", "state": "visible"})
+    assert result.isError is True
+    assert text(result).startswith("Assertion failed: expected")
 
 
 def test_assertion_that_could_not_run_is_an_error(
@@ -101,7 +222,7 @@ def test_assertion_request_asks_what_the_caller_asked(
     The tool used to send ``{text, state}``, neither of which the SDK reads, so
     every call checked ``{target: '', type: 'exists'}``.
     """
-    runner = answering(monkeypatch, {ASSERT: ok({"passed": True})})
+    runner = answering(monkeypatch, {ASSERT: ok({"outcome": "passed"})})
     call("sdk_ai_assert", {"text": "Save button", "state": state})
     sentence = AI_ASSERT_STATES[state].sentence.format(target="Save button")
     assert runner.bodies(ASSERT) == [
@@ -110,7 +231,7 @@ def test_assertion_request_asks_what_the_caller_asked(
 
 
 def test_assertion_state_defaults_to_exists(monkeypatch: pytest.MonkeyPatch) -> None:
-    runner = answering(monkeypatch, {ASSERT: ok({"passed": True})})
+    runner = answering(monkeypatch, {ASSERT: ok({"outcome": "passed"})})
     result = call("sdk_ai_assert", {"text": "Save button"})
     assert text(result) == "Assertion passed: 'Save button' exists"
     assert runner.bodies(ASSERT) == [
@@ -142,7 +263,7 @@ def test_a_state_the_sdk_cannot_check_is_refused_unsent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """hasText needs an expected value this tool does not take: refuse, never send."""
-    runner = answering(monkeypatch, {ASSERT: ok({"passed": True})})
+    runner = answering(monkeypatch, {ASSERT: ok({"outcome": "passed"})})
     result = call("sdk_ai_assert", {"text": "Save button", "state": "hasText"})
     assert result.isError is True
     assert "hasText" in text(result)

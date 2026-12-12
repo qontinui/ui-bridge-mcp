@@ -153,13 +153,13 @@ def test_unmet_precondition_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None
 
 
 def test_failed_assertion_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A failed assertion is ``passed: false`` inside a SUCCESS envelope.
+    """A failed assertion is ``outcome: 'failed'`` inside a SUCCESS envelope.
 
     ``success: false`` would be the request failing, not the assertion
-    (ui-bridge ai/assertions.ts returns ``passed: false`` instead of throwing).
+    (ui-bridge ai/assertions.ts returns the verdict instead of throwing).
     """
     failed = {
-        "passed": False,
+        "outcome": "failed",
         "failureReason": "Element is hidden",
         "failureCode": "UB-ASSERT-NOT-VISIBLE",
     }
@@ -193,7 +193,7 @@ def test_empty_answer_is_not_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_passed_assertion_is_an_answer(monkeypatch: pytest.MonkeyPatch) -> None:
     """The success path used to read an unbound ``state`` and report an error."""
-    answering(monkeypatch, {"/ui-bridge/sdk/ai/assert": ok({"passed": True})})
+    answering(monkeypatch, {"/ui-bridge/sdk/ai/assert": ok({"outcome": "passed"})})
     result = call("sdk_ai_assert", {"text": "Save button", "state": "visible"})
     assert result.isError is False
     assert text(result) == "Assertion passed: 'Save button' is visible"
@@ -512,19 +512,47 @@ CATEGORY_SITE = "_categorized_diff_result: "
 FAILURE_PATHS: list[FailurePath] = [
     FailurePath(
         ASSERT_SITE + "Assertion result UNKNOWN: expected {}, but the response carried "
-        "no boolean 'passed' (got {}). This is not a pass.",
+        "an outcome this server does not know (got {}). This is not a pass.",
+        "sdk_ai_assert",
+        {"text": "Save"},
+        {"/ui-bridge/sdk/ai/assert": ok({"outcome": "maybe"})},
+        "Assertion result UNKNOWN",
+    ),
+    FailurePath(
+        "_two_state_result: Assertion result UNKNOWN: expected {}, but the response "
+        "carried neither an 'outcome' nor a boolean 'passed' (got {}). This is not a "
+        "pass.",
         "sdk_ai_assert",
         {"text": "Save"},
         {"/ui-bridge/sdk/ai/assert": ok({})},
         "Assertion result UNKNOWN",
     ),
-    FailurePath(
-        ASSERT_SITE + "'\\n'.join(lines)",
-        "sdk_ai_assert",
-        {"text": "Save"},
-        {"/ui-bridge/sdk/ai/assert": ok({"passed": False})},
-        "Assertion failed:",
-    ),
+    *[
+        FailurePath(
+            "_failed_assertion: '\\n'.join(lines)",
+            "sdk_ai_assert",
+            {"text": "Save"},
+            {"/ui-bridge/sdk/ai/assert": ok(data)},
+            expect,
+        )
+        for data, expect in (
+            ({"outcome": "failed"}, "Assertion failed: expected"),
+            ({"passed": False}, "Assertion failed (two-state SDK"),
+        )
+    ],
+    *[
+        FailurePath(
+            "_unknown_assertion: '\\n'.join(lines)",
+            "sdk_ai_assert",
+            {"text": "Save"},
+            {"/ui-bridge/sdk/ai/assert": ok(data)},
+            "Assertion result UNKNOWN [code=",
+        )
+        for data in (
+            {"outcome": "unknown", "code": "no_results"},
+            {"outcome": "unmeasured", "passed": False},
+        )
+    ],
     FailurePath(
         "_nl_action_result: Action outcome UNKNOWN for '{}': the response carried no "
         "boolean 'success' (got {}). This is not a success.",
