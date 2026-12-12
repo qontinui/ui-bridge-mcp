@@ -194,7 +194,7 @@ def _assertion_result(text: str, state: str, data: Any) -> ToolResult:
 
     The legacy arms are this plan's one shim (plan
     2026-11-06-no-verification-instrument-reads-an-absence-as-a-pass): the
-    shipped SDKs (runner ^0.56, web ^0.65) send ``outcome: 'unmeasured'`` with
+    shipped SDKs (both apps pinned ^0.74 at 2026-12-12) send ``outcome: 'unmeasured'`` with
     ``unmeasured: {code, detail}`` and ``passed: false``, which renders UNKNOWN,
     never failed; and an SDK older still sends only the boolean ``passed``,
     which renders as that two-state SDK's verdict, labelled so. Phase 5b
