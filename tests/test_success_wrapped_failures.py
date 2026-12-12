@@ -117,6 +117,24 @@ def test_unknown_outcome_is_an_unknown_error_naming_its_code(
     )
 
 
+def test_unknown_detail_is_the_reason_over_the_failure_prose(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The three-state SDK's ``unknownDetail`` is the Reason line."""
+    data = {
+        "outcome": "unknown",
+        "code": "producer_not_run",
+        "unknownDetail": "no element is registered, so there was nothing to look at",
+        "failureReason": "Cannot check visible assertion: no element is registered",
+    }
+    answering(monkeypatch, {ASSERT: ok(data)})
+    result = call("sdk_ai_assert", {"text": "Save button", "state": "visible"})
+    assert result.isError is True
+    assert text(result).splitlines()[1] == (
+        "  Reason: no element is registered, so there was nothing to look at"
+    )
+
+
 def test_legacy_unmeasured_outcome_is_unknown_not_failed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

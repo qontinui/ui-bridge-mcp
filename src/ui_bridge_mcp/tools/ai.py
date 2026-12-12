@@ -260,8 +260,9 @@ def _failed_assertion(result: dict[str, Any], head: str, stated: str) -> ToolRes
 def _unknown_code(result: dict[str, Any]) -> tuple[str, str]:
     """The ``UnknownCode`` and detail of an unknown verdict.
 
-    Three-state: top-level ``code``. Legacy ``unmeasured`` (Phase 5b deletes
-    it): ``unmeasured.code`` / ``unmeasured.detail``. A missing code renders as
+    Three-state: top-level ``code`` and ``unknownDetail``. Legacy
+    ``unmeasured`` (Phase 5b deletes it): ``unmeasured.code`` /
+    ``unmeasured.detail``. A missing code renders as
     ``absent``; one outside ``UNKNOWN_CODES`` is flagged, never dropped.
     """
     unmeasured = result.get("unmeasured")
@@ -269,7 +270,11 @@ def _unknown_code(result: dict[str, Any]) -> tuple[str, str]:
     code = result.get("code")
     if not (isinstance(code, str) and code):
         code = legacy.get("code")
-    detail = legacy.get("detail") or result.get("failureReason")
+    detail = (
+        result.get("unknownDetail")
+        or legacy.get("detail")
+        or result.get("failureReason")
+    )
     detail_text = detail if isinstance(detail, str) and detail else ""
     if not (isinstance(code, str) and code):
         return "absent", detail_text
