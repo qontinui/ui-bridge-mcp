@@ -41,8 +41,9 @@ _AUDIT: dict[str, Any] = {
     "unreadableElementIds": [],
     "unreadableElementCount": 0,
     "totalRules": 2,
-    "passedCount": 1,
-    "failedCount": 3,
+    "outcome": "failed",
+    "outcomeCounts": {"passed": 1, "failed": 3, "unknown": 0},
+    "unknownCodes": [],
     "summary": {"errors": 2, "warnings": 1, "info": 0},
     "includePassed": False,
     "maxResults": 2,
@@ -52,18 +53,18 @@ _AUDIT: dict[str, Any] = {
         {
             "elementId": "btn-primary",
             "ruleId": "button-color",
-            "passed": False,
+            "outcome": "failed",
             "severity": "error",
             "constraintResults": [
                 {
-                    "passed": False,
+                    "outcome": "failed",
                     "constraint": {"property": "color"},
                     "actualValue": "rgb(1, 2, 3)",
                     "expectedValue": "rgb(0, 0, 0)",
                     "message": "color drifts from token",
                 },
                 {
-                    "passed": True,
+                    "outcome": "passed",
                     "constraint": {"property": "fontSize"},
                     "actualValue": "14px",
                     "expectedValue": "14px",
@@ -73,11 +74,11 @@ _AUDIT: dict[str, Any] = {
         {
             "elementId": "nav-link",
             "ruleId": "link-size",
-            "passed": False,
+            "outcome": "failed",
             "severity": "warning",
             "constraintResults": [
                 {
-                    "passed": False,
+                    "outcome": "failed",
                     "constraint": {"property": "fontSize"},
                     "actualValue": "11px",
                     "expectedValue": "14px",
@@ -89,6 +90,20 @@ _AUDIT: dict[str, Any] = {
     "timestamp": 1,
     "durationMs": 2,
 }
+
+_REVIEW_ARGS = {"include_state_variations": False, "include_quality_evaluation": False}
+
+# Why an older SDK's style-guide report (passedCount/failedCount, no outcome)
+# is an unrecognised shape, with and without ``mode``.
+OLD_SG = (
+    "its mode is 'style-guide' but it carries passedCount/failedCount with no "
+    "outcome: an SDK before three-state style rules, whose counts can include "
+    "unread values"
+)
+OLD_NM = (
+    "it carries no mode and passedCount/failedCount with no outcome: an SDK "
+    "before three-state style rules, whose counts can include unread values"
+)
 
 _RESPONSIVE: dict[str, Any] = {
     "snapshots": [
@@ -178,7 +193,7 @@ def test_design_audit_reads_summary_counts_and_lists_results(
     )
     text, is_error = _call("sdk_design_audit", {})
     assert not is_error, text
-    assert "Passed: 1 | Failed: 3" in text
+    assert "Passed: 1 | Failed: 3 | Unknown: 0" in text
     assert "errors=2 warnings=1 info=0" in text
     assert (
         "[btn-primary] button-color (error): color drifts from token "
@@ -239,7 +254,7 @@ def test_design_audit_missing_summary_is_unknown_not_zero(
     )
     text, is_error = _call("sdk_design_audit", {})
     assert not is_error, text
-    assert "Failed by severity: unknown" in text
+    assert "Not passed by severity: unknown" in text
     assert "errors=0" not in text
 
 
@@ -254,8 +269,8 @@ def test_design_audit_missing_results_is_unknown(
     # Flagged like every other unreadable audit; the counts are kept.
     assert is_error
     assert text.startswith("Style Audit: brand\n")
-    assert "Passed: 1 | Failed: 3" in text
-    assert "Failing rows: UNKNOWN" in text
+    assert "Passed: 1 | Failed: 3 | Unknown: 0" in text
+    assert "Rows not passed: UNKNOWN" in text
 
 
 def test_design_review_audit_block_reads_summary_counts(
@@ -269,7 +284,7 @@ def test_design_review_audit_block_reads_summary_counts(
         {"include_state_variations": False, "include_quality_evaluation": False},
     )
     assert not is_error, text
-    assert "Style audit: 1 passed, 3 failed" in text
+    assert "Style audit: Outcome: FAILED (not passed) | Passed: 1 | Failed: 3 | Unknown: 0" in text
     assert "errors=2 warnings=1 info=0" in text
     assert "[nav-link] link-size (warning): font too small" in text
 
@@ -483,11 +498,11 @@ def test_style_guide_audit_still_renders_as_style_guide(
     text, is_error = _call("sdk_design_audit", {})
     assert not is_error, text
     assert text.startswith("Style Audit: brand\n")
-    assert "Passed: 1 | Failed: 3" in text
+    assert "Passed: 1 | Failed: 3 | Unknown: 0" in text
     assert "Heuristic" not in text
 
 
-def test_audit_with_no_mode_and_no_counts_is_unknown(
+def test_audit_with_no_mode_and_no_outcome_is_unknown(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     report = {"issues": [{"element": "a", "issue": "b", "severity": "info"}]}
@@ -498,7 +513,7 @@ def test_audit_with_no_mode_and_no_counts_is_unknown(
     assert is_error
     assert text.startswith(
         "Style audit UNKNOWN: the response is neither a style-guide audit nor a "
-        "heuristic audit (it carries no mode and no counts)"
+        "heuristic audit (it carries no mode and no outcome)"
     )
     assert "The response listed 1 issue(s):\n  [info] a: b" in text
 
@@ -622,30 +637,35 @@ def test_heuristic_coverage_malformed_is_unknown_not_an_old_sdk(
     assert "all 4 heuristics measured" not in text
 
 
-def test_style_guide_mode_missing_counts_says_so(
+def test_style_guide_mode_missing_outcome_says_so(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    report = {
-        k: v for k, v in _AUDIT.items() if k not in ("passedCount", "failedCount")
-    }
-    monkeypatch.setattr(
-        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
-    )
-    text, is_error = _call("sdk_design_audit", {})
-    assert is_error
-    assert (
-        "(its mode is 'style-guide' but passedCount/failedCount are missing or not "
-        "numbers)"
-    ) in text
-    assert "is not one this server reads" not in text
+    for drop in ("outcome", "outcomeCounts"):
+        report = {k: v for k, v in _AUDIT.items() if k != drop}
+        monkeypatch.setattr(
+            runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        )
+        text, is_error = _call("sdk_design_audit", {})
+        assert is_error, drop
+        assert (
+            "(its mode is 'style-guide' but outcome/outcomeCounts are missing or "
+            "malformed)"
+        ) in text, drop
+        assert "is not one this server reads" not in text
 
-    report = {**_AUDIT, "passedCount": "1"}
-    monkeypatch.setattr(
-        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
-    )
-    text, is_error = _call("sdk_design_audit", {})
-    assert is_error
-    assert "missing or not numbers" in text
+    for report in (
+        {**_AUDIT, "outcomeCounts": {"passed": 1, "failed": "3", "unknown": 0}},
+        {**_AUDIT, "outcomeCounts": {"passed": 1, "failed": 3}},
+        {**_AUDIT, "outcome": "unmeasured"},
+        {**_AUDIT, "outcome": True},
+    ):
+        monkeypatch.setattr(
+            runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+        )
+        text, is_error = _call("sdk_design_audit", {})
+        assert is_error, report
+        assert "missing or malformed" in text
+        assert "Outcome:" not in text
 
 
 def test_unknown_mode_with_counts_stays_unknown(
@@ -669,20 +689,196 @@ def test_unknown_mode_with_counts_stays_unknown(
     assert "1 passed, 3 failed" not in text
 
 
-def test_audit_with_no_mode_and_counts_is_a_style_guide_audit(
-    monkeypatch: pytest.MonkeyPatch,
+def _pre_outcome_audit(**overrides: Any) -> dict[str, Any]:
+    """An older SDK's style-guide report: ``passedCount``/``failedCount``, no outcome."""
+    report = {
+        k: v
+        for k, v in _AUDIT.items()
+        if k not in ("outcome", "outcomeCounts", "unknownCodes")
+    }
+    rows = []
+    for row in report["results"]:
+        legacy = {k: v for k, v in row.items() if k != "outcome"}
+        legacy["passed"] = False
+        legacy["constraintResults"] = [
+            {
+                **{k: v for k, v in cr.items() if k != "outcome"},
+                "passed": cr["outcome"] == "passed",
+            }
+            for cr in row["constraintResults"]
+        ]
+        rows.append(legacy)
+    return {**report, "results": rows, "passedCount": 4, "failedCount": 0, **overrides}
+
+
+@pytest.mark.parametrize("with_mode", [True, False], ids=["mode", "no-mode"])
+def test_an_older_sdks_counts_never_render_as_passed(
+    monkeypatch: pytest.MonkeyPatch, with_mode: bool
 ) -> None:
-    """An SDK predating ``mode`` still answers with counts: read as style-guide."""
-    report = {k: v for k, v in _AUDIT.items() if k != "mode"}
+    """``passedCount``/``failedCount`` with no ``outcome`` is UNKNOWN, never a pass.
+
+    That SDK counted a rule with no constraints and a value it never read as a
+    pass, so even "Failed: 0" says nothing about the guide being met.
+    """
+    report = _pre_outcome_audit()
+    if not with_mode:
+        del report["mode"]
+    shape = OLD_SG if with_mode else OLD_NM
+    monkeypatch.setattr(
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+    )
+    text, is_error = _call("sdk_design_audit", {})
+    assert is_error, text
+    assert text.startswith("Style audit UNKNOWN")
+    assert f"heuristic audit ({shape});" in text
+    assert "Outcome: PASSED" not in text
+    assert "Passed: 4" not in text
+
+    monkeypatch.setattr(
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+    )
+    review, _ = _call("sdk_design_review", _REVIEW_ARGS)
+    assert f"Style audit: UNKNOWN (the response is neither a style-guide audit nor a heuristic audit: {shape})" in review
+    assert "PASSED" not in review
+
+
+def test_a_passed_audit_renders_passed(monkeypatch: pytest.MonkeyPatch) -> None:
+    report = {
+        **_AUDIT,
+        "outcome": "passed",
+        "outcomeCounts": {"passed": 4, "failed": 0, "unknown": 0},
+        "summary": {"errors": 0, "warnings": 0, "info": 0},
+        "results": [],
+        "listableResults": 0,
+        "resultsTruncated": False,
+    }
     monkeypatch.setattr(
         runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, is_error = _call("sdk_design_audit", {})
     assert not is_error, text
-    assert "Passed: 1 | Failed: 3" in text
+    assert "Outcome: PASSED | Passed: 4 | Failed: 0 | Unknown: 0\n" in text
+    assert "not passed)" not in text
+
+    monkeypatch.setattr(
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+    )
+    review, _ = _call("sdk_design_review", _REVIEW_ARGS)
+    assert (
+        "Style audit: Outcome: PASSED | Passed: 4 | Failed: 0 | Unknown: 0" in review
+    )
 
 
-_REVIEW_ARGS = {"include_state_variations": False, "include_quality_evaluation": False}
+def test_a_failed_audit_renders_failed_and_names_its_unknowns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    report = {
+        **_AUDIT,
+        "outcomeCounts": {"passed": 1, "failed": 3, "unknown": 2},
+        "unknownCodes": ["input_missing"],
+    }
+    monkeypatch.setattr(
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+    )
+    text, is_error = _call("sdk_design_audit", {})
+    assert not is_error, text
+    assert (
+        "Outcome: FAILED (not passed) | Passed: 1 | Failed: 3 | Unknown: 2 | "
+        "Unknown codes: input_missing\n"
+    ) in text
+    assert "Outcome: PASSED" not in text
+
+
+def _unknown_audit() -> dict[str, Any]:
+    """A style-guide report that folded to ``unknown``: one rule read no value."""
+    return {
+        **_AUDIT,
+        "outcome": "unknown",
+        "outcomeCounts": {"passed": 3, "failed": 0, "unknown": 1},
+        "unknownCodes": ["input_missing"],
+        "summary": {"errors": 1, "warnings": 0, "info": 0},
+        "listableResults": 1,
+        "resultsTruncated": False,
+        "results": [
+            {
+                "elementId": "hero",
+                "ruleId": "hero-pad",
+                "outcome": "unknown",
+                "code": "input_missing",
+                "severity": "error",
+                "constraintResults": [
+                    {
+                        "outcome": "unknown",
+                        "code": "input_missing",
+                        "unknownDetail": "The element does not carry paddingTop",
+                        "constraint": {"property": "paddingTop"},
+                        "actualValue": "",
+                        "expectedValue": "8px",
+                    }
+                ],
+            }
+        ],
+    }
+
+
+def test_an_unknown_audit_renders_not_passed_and_says_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: _unknown_audit()})
+    )
+    text, is_error = _call("sdk_design_audit", {})
+    assert not is_error, text
+    assert (
+        "Outcome: UNKNOWN (not passed: the audit could not decide; input_missing) | "
+        "Passed: 3 | Failed: 0 | Unknown: 1\n"
+    ) in text
+    assert "Outcome: PASSED" not in text
+    assert "Rows not passed (1 listed):" in text
+    assert (
+        "  [hero] hero-pad (error) UNKNOWN (input_missing): The element does not "
+        "carry paddingTop (actual , expected 8px)"
+    ) in text
+
+    monkeypatch.setattr(
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: _unknown_audit()})
+    )
+    review, _ = _call("sdk_design_review", _REVIEW_ARGS)
+    assert (
+        "Style audit: Outcome: UNKNOWN (not passed: the audit could not decide; "
+        "input_missing) | Passed: 3 | Failed: 0 | Unknown: 1"
+    ) in review
+
+
+def test_an_empty_unknown_audit_says_no_results(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    report = {
+        **_AUDIT,
+        "outcome": "unknown",
+        "outcomeCounts": {"passed": 0, "failed": 0, "unknown": 0},
+        "unknownCodes": ["no_results"],
+        "summary": {"errors": 0, "warnings": 0, "info": 0},
+        "results": [],
+        "listableResults": 0,
+        "resultsTruncated": False,
+    }
+    monkeypatch.setattr(
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+    )
+    text, is_error = _call("sdk_design_audit", {})
+    assert not is_error, text
+    assert (
+        "Outcome: UNKNOWN (not passed: the audit could not decide; no_results) | "
+        "Passed: 0 | Failed: 0 | Unknown: 0"
+    ) in text
+    # A missing code list is said, never read as "nothing unknown".
+    del report["unknownCodes"]
+    monkeypatch.setattr(
+        runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
+    )
+    text, _ = _call("sdk_design_audit", {})
+    assert "could not decide; codes not reported)" in text
 
 
 def test_design_review_renders_a_heuristic_audit(
@@ -734,7 +930,7 @@ def test_design_review_heuristic_audit_without_coverage_says_not_reported(
     assert "  Heuristic coverage: NOT REPORTED" in text
 
 
-def test_design_review_audit_with_no_mode_and_no_counts_is_unknown(
+def test_design_review_audit_with_no_mode_and_no_outcome_is_unknown(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     report = {"issues": [{"element": "a", "issue": "b", "severity": "info"}]}
@@ -744,7 +940,7 @@ def test_design_review_audit_with_no_mode_and_no_counts_is_unknown(
     text, _ = _call("sdk_design_review", _REVIEW_ARGS)
     assert (
         "Style audit: UNKNOWN (the response is neither a style-guide audit nor a "
-        "heuristic audit: it carries no mode and no counts; it "
+        "heuristic audit: it carries no mode and no outcome; it "
         "listed 1 issue(s))"
     ) in text
     assert "Heuristic design audit" not in text
@@ -754,15 +950,16 @@ def test_design_review_audit_with_no_mode_and_no_counts_is_unknown(
     ("report", "shape"),
     [
         (
-            {k: v for k, v in _AUDIT.items() if k != "passedCount"},
-            "its mode is 'style-guide' but passedCount/failedCount are missing or "
-            "not numbers",
+            {k: v for k, v in _AUDIT.items() if k != "outcome"},
+            "its mode is 'style-guide' but outcome/outcomeCounts are missing or "
+            "malformed",
         ),
+        (_pre_outcome_audit(), OLD_SG),
         (
             {**_AUDIT, "mode": "lighthouse"},
             "its mode 'lighthouse' is not one this server reads",
         ),
-        ({"checkedElements": 3}, "it carries no mode and no counts"),
+        ({"checkedElements": 3}, "it carries no mode and no outcome"),
     ],
 )
 def test_audit_and_review_explain_an_unknown_answer_the_same_way(
@@ -876,15 +1073,9 @@ def test_heuristic_coverage_non_object_rows_are_counted_not_dropped(
 @pytest.mark.parametrize(
     ("data", "shape"),
     [
-        (
-            {"passedCount": 3},
-            "it carries no mode and passedCount/failedCount are missing or not numbers",
-        ),
-        (
-            {"passedCount": "3", "failedCount": "1"},
-            "it carries no mode and passedCount/failedCount are missing or not numbers",
-        ),
-        ({"checkedElements": 3}, "it carries no mode and no counts"),
+        ({"passedCount": 3}, OLD_NM),
+        ({"passedCount": "3", "failedCount": "1"}, OLD_NM),
+        ({"checkedElements": 3}, "it carries no mode and no outcome"),
         ([1, 2], "it is not a JSON object (list)"),
         ("audit", "it is not a JSON object (str)"),
     ],
@@ -1034,7 +1225,7 @@ def test_style_guide_results_non_object_rows_are_counted(
     )
     text, is_error = _call("sdk_design_audit", {})
     assert not is_error, text
-    assert "Failing rows (2 listed of 3 listable;" in text
+    assert "Rows not passed (2 listed of 3 listable;" in text
     assert "  2 malformed row(s) ignored (not an object)" in text
 
 
@@ -1048,7 +1239,7 @@ def test_style_guide_results_with_no_object_row_is_unknown(
     text, is_error = _call("sdk_design_audit", {})
     assert is_error
     assert text.startswith("Style Audit: brand\n")
-    assert "Failing rows (0 listed of 3 listable;" in text
+    assert "Rows not passed (0 listed of 3 listable;" in text
     assert "  1 malformed row(s) ignored (not an object)" in text
 
 
@@ -1069,7 +1260,7 @@ def test_style_guide_empty_results_is_an_answer(
     )
     text, is_error = _call("sdk_design_audit", {})
     assert not is_error, text
-    assert "Failing rows (0 listed):" in text
+    assert "Rows not passed (0 listed):" in text
 
 
 def test_listable_count_that_disagrees_with_an_untruncated_list_is_shown(
@@ -1091,7 +1282,7 @@ def test_listable_count_that_disagrees_with_an_untruncated_list_is_shown(
     )
     text, _ = _call("sdk_design_audit", {})
     assert (
-        "Failing rows (2 listed of 4 listable; the SDK's counts disagree: it sent "
+        "Rows not passed (2 listed of 4 listable; the SDK's counts disagree: it sent "
         "2 row(s) and says the list was not truncated):"
     ) in text
 
@@ -1126,7 +1317,7 @@ def _with_passes(**overrides: Any) -> dict[str, Any]:
     passing = {
         "elementId": "hero",
         "ruleId": "hero-color",
-        "passed": True,
+        "outcome": "passed",
         "severity": "info",
         "constraintResults": [],
     }
@@ -1149,7 +1340,7 @@ def test_include_passed_truncated_header_counts_rows_not_failures(
     text, is_error = _call("sdk_design_audit", {})
     assert not is_error, text
     assert (
-        "Failing rows (2 failing; 3 rows sent incl. passes of 47 listable incl. "
+        "Rows not passed (2 not passed; 3 rows sent incl. passes of 47 listable incl. "
         "passes; the SDK cut the list at maxResults=3):"
     ) in text
     assert "2 listed of 47 listable" not in text
@@ -1164,7 +1355,7 @@ def test_include_passed_disagreeing_counts_are_stated_in_rows(
     )
     text, _ = _call("sdk_design_audit", {})
     assert (
-        "Failing rows (2 failing; 3 rows sent incl. passes of 5 listable incl. "
+        "Rows not passed (2 not passed; 3 rows sent incl. passes of 5 listable incl. "
         "passes; the SDK's counts disagree: it sent 3 row(s) and says the list "
         "was not truncated):"
     ) in text
@@ -1178,7 +1369,7 @@ def test_include_passed_matching_counts_add_nothing(
         runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, _ = _call("sdk_design_audit", {})
-    assert "Failing rows (2 failing; 3 rows sent incl. passes):" in text
+    assert "Rows not passed (2 not passed; 3 rows sent incl. passes):" in text
 
 
 @pytest.mark.parametrize("mode", ["heuristic", "style-guide"])
@@ -1201,7 +1392,7 @@ def test_a_malformed_row_is_not_a_count_disagreement(
             "listableResults": 2,
             "resultsTruncated": False,
         }
-        expected = "Failing rows (1 listed):"
+        expected = "Rows not passed (1 listed):"
     monkeypatch.setattr(
         runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
@@ -1219,7 +1410,7 @@ def test_include_passed_header_agrees_with_the_tool_side_cut(
         {
             "elementId": f"el-{i}",
             "ruleId": "button-color",
-            "passed": False,
+            "outcome": "failed",
             "severity": "error",
             "constraintResults": [],
         }
@@ -1235,7 +1426,7 @@ def test_include_passed_header_agrees_with_the_tool_side_cut(
         runtime, "client", _client(monkeypatch, {AUDIT_ROUTE: report})
     )
     text, _ = _call("sdk_design_audit", {})
-    assert "Failing rows (25 failing; 25 rows sent incl. passes):" in text
+    assert "Rows not passed (25 not passed; 25 rows sent incl. passes):" in text
     assert "  [el-19] button-color (error)" in text
     assert "el-20" not in text
     assert "  ... and 5 more rows not shown here" in text
@@ -1262,7 +1453,7 @@ def test_unknown_answer_counts_only_object_issue_rows(
     )
     text, _ = _call("sdk_design_review", _REVIEW_ARGS)
     assert (
-        "heuristic audit: it carries no mode and no counts; it listed 1 issue(s); "
+        "heuristic audit: it carries no mode and no outcome; it listed 1 issue(s); "
         "2 malformed issue row(s) ignored (not an object))"
     ) in text
 
@@ -1427,7 +1618,7 @@ def _style_report_with_failures(count: int) -> dict[str, Any]:
         {
             "elementId": f"row-{i}",
             "ruleId": "button-color",
-            "passed": False,
+            "outcome": "failed",
             "severity": "error",
             "constraintResults": [],
         }

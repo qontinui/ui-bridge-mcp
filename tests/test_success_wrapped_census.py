@@ -735,13 +735,15 @@ def test_relay_style_audit_is_unknown_not_clean(
 
 def test_style_audit_report_is_an_answer(monkeypatch: pytest.MonkeyPatch) -> None:
     report = {
+        "mode": "style-guide",
         "guideName": "brand",
         "totalElements": 4,
         "totalRules": 2,
-        "passedCount": 3,
-        "failedCount": 1,
+        "outcome": "failed",
+        "outcomeCounts": {"passed": 3, "failed": 1, "unknown": 0},
+        "unknownCodes": [],
         # The SDK's shape: summary carries COUNTS; the failing rows are in
-        # results[] (specs/design-request.ts StyleGuideDesignAuditReport).
+        # results[] (specs/design-audit-core.ts StyleGuideDesignAuditReport).
         "summary": {"errors": 0, "warnings": 1, "info": 0},
         "checkedElements": 4,
         "limit": 200,
@@ -753,11 +755,11 @@ def test_style_audit_report_is_an_answer(monkeypatch: pytest.MonkeyPatch) -> Non
             {
                 "elementId": "save-btn",
                 "ruleId": "button-size",
-                "passed": False,
+                "outcome": "failed",
                 "severity": "warning",
                 "constraintResults": [
                     {
-                        "passed": False,
+                        "outcome": "failed",
                         "actualValue": "11px",
                         "expectedValue": "14px",
                         "message": "font too small",
@@ -771,9 +773,9 @@ def test_style_audit_report_is_an_answer(monkeypatch: pytest.MonkeyPatch) -> Non
     assert result.isError is False
     assert text(result) == (
         "Style Audit: brand\nElements: checked 4 of 4 selected\nRules: 2\n"
-        "Passed: 3 | Failed: 1\n"
-        "Failed by severity: errors=0 warnings=1 info=0\n"
-        "Failing rows (1 listed):\n"
+        "Outcome: FAILED (not passed) | Passed: 3 | Failed: 1 | Unknown: 0\n"
+        "Not passed by severity: errors=0 warnings=1 info=0\n"
+        "Rows not passed (1 listed):\n"
         "  [save-btn] button-size (warning): font too small "
         "(actual 11px, expected 14px)"
     )

@@ -2159,7 +2159,7 @@
  },
  {
   "name": "sdk_design_audit",
-  "description": "Run a design audit: against a style guide when one is loaded or provided, else the SDK's built-in heuristics.\n\nWith a guide (loaded with sdk_design_load_guide, or passed inline as\n`guide`), validates element computed styles against the guide's tokens and\nrules. Returns pass/fail counts, failure counts per severity, and the\nfailing rows (element, rule, failed constraints), bounded by the SDK's\nmaxResults; a truncated list says so. `max_results` and `limit` raise the\nSDK's finding and element bounds; `include_passed` lists passing rule results\ntoo; `root_font_size_px` sets the root font size rem resolves against.\nThe tool prints at most `show_rows` rows (default 20) and counts the rest.\n\nWith no guide loaded or provided, the SDK runs its built-in heuristics\n(contrast, select-dark-mode, font-size, touch-target) instead. The tool then\nreturns the reason, the issues found and the heuristic coverage (which\nheuristics could not be fully measured), with NO pass/fail verdict against\nany guide. An answer whose findings cannot be read is returned as an error,\nnever as a clean audit.",
+  "description": "Run a design audit: against a style guide when one is loaded or provided, else the SDK's built-in heuristics.\n\nWith a guide (loaded with sdk_design_load_guide, or passed inline as\n`guide`), validates element computed styles against the guide's tokens and\nrules. Returns the folded outcome -- passed, failed or unknown; unknown is\nNOT passed (no result, a rule with no constraints, an unresolved token, or\na value the element does not carry), with its codes -- the outcome counts,\nthe not-passed counts per severity, and the rows that did not pass\n(element, rule, open constraints), bounded by the SDK's maxResults; a\ntruncated list says so. An older SDK's report (passedCount/failedCount, no\noutcome) is returned as an error, never as passed. `max_results` and `limit` raise the\nSDK's finding and element bounds; `include_passed` lists passing rule results\ntoo; `root_font_size_px` sets the root font size rem resolves against.\nThe tool prints at most `show_rows` rows (default 20) and counts the rest.\n\nWith no guide loaded or provided, the SDK runs its built-in heuristics\n(contrast, select-dark-mode, font-size, touch-target) instead. The tool then\nreturns the reason, the issues found and the heuristic coverage (which\nheuristics could not be fully measured), with NO pass/fail verdict against\nany guide. An answer whose findings cannot be read is returned as an error,\nnever as a clean audit.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -2187,7 +2187,7 @@
     "show_rows": {
      "type": "integer",
      "minimum": 1,
-     "description": "Most failing rows / issues this tool prints (default 20); the rest are counted, not listed."
+     "description": "Most not-passed rows / issues this tool prints (default 20); the rest are counted, not listed."
     },
     "include_passed": {
      "type": "boolean",

@@ -1089,8 +1089,9 @@ FAILURE_PATHS: list[FailurePath] = [
                 {
                     "mode": "style-guide",
                     "guideName": "brand",
-                    "passedCount": 1,
-                    "failedCount": 0,
+                    "outcome": "passed",
+                    "outcomeCounts": {"passed": 1, "failed": 0, "unknown": 0},
+                    "unknownCodes": [],
                 }
             )
         },

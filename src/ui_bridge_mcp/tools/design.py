@@ -119,9 +119,13 @@ Or provide custom viewports as a label→width mapping.""",
 
 With a guide (loaded with sdk_design_load_guide, or passed inline as
 `guide`), validates element computed styles against the guide's tokens and
-rules. Returns pass/fail counts, failure counts per severity, and the
-failing rows (element, rule, failed constraints), bounded by the SDK's
-maxResults; a truncated list says so. `max_results` and `limit` raise the
+rules. Returns the folded outcome -- passed, failed or unknown; unknown is
+NOT passed (no result, a rule with no constraints, an unresolved token, or
+a value the element does not carry), with its codes -- the outcome counts,
+the not-passed counts per severity, and the rows that did not pass
+(element, rule, open constraints), bounded by the SDK's maxResults; a
+truncated list says so. An older SDK's report (passedCount/failedCount, no
+outcome) is returned as an error, never as passed. `max_results` and `limit` raise the
 SDK's finding and element bounds; `include_passed` lists passing rule results
 too; `root_font_size_px` sets the root font size rem resolves against.
 The tool prints at most `show_rows` rows (default 20) and counts the rest.
@@ -167,7 +171,7 @@ never as a clean audit.""",
                     "type": "integer",
                     "minimum": 1,
                     "description": (
-                        "Most failing rows / issues this tool prints (default "
+                        "Most not-passed rows / issues this tool prints (default "
                         "20); the rest are counted, not listed."
                     ),
                 },
@@ -405,22 +409,89 @@ def _state_style_entries(data: Any) -> list[dict[str, Any]] | None:
     return [entry for entry in entries if isinstance(entry, dict)]
 
 
-def _is_style_audit(data: Any) -> bool:
-    """``data`` is a style-guide audit: style-guide (or no) mode, and both counts.
+# The three verdicts a style-guide audit folds to (SDK ``observation/outcome.ts``
+# ``AssertionOutcome``). Only ``passed`` passes.
+_STYLE_OUTCOMES = ("passed", "failed", "unknown")
 
-    A ``mode: 'style-guide'`` report always carries ``passedCount`` and
-    ``failedCount``. A report with no ``mode`` that carries both counts is
-    ALSO read as one, deliberately: SDKs predating the self-describing ``mode``
-    answered a style-guide audit with the counts and no ``mode``, and that
-    answer is still a real verdict against the guide. An answer without them (a heuristic report, or an
-    unrecognised shape) read with defaults rendered as a clean "Passed: 0 |
-    Failed: 0" audit (coord finding c577a740), and a ``mode`` this server does
-    not know is not a style-guide verdict even when it carries counts.
+
+def _style_outcome_counts(report: dict[str, Any]) -> dict[str, Any] | None:
+    """``outcomeCounts`` when it carries a number for every outcome, else ``None``."""
+    counts = report.get("outcomeCounts")
+    if not isinstance(counts, dict):
+        return None
+    if not all(is_number(counts.get(key)) for key in _STYLE_OUTCOMES):
+        return None
+    return counts
+
+
+def _has_pre_outcome_counts(report: dict[str, Any]) -> bool:
+    """The report carries the ``passedCount``/``failedCount`` of an SDK before three-state style rules."""
+    return "passedCount" in report or "failedCount" in report
+
+
+def _is_style_audit(data: Any) -> bool:
+    """``data`` is a style-guide audit: ``mode: 'style-guide'``, an ``outcome`` and its counts.
+
+    The SDK's style-guide report folds every rule result into ``outcome``
+    (``'passed' | 'failed' | 'unknown'``), ``outcomeCounts`` and
+    ``unknownCodes`` (``specs/style-types.ts`` ``StyleAuditReport``; plan
+    2026-11-07-an-sdk-contract-never-counts-a-skipped-check-as-passed,
+    Phase 3). Only that shape is read as a verdict.
+
+    An older SDK's report, with ``passedCount``/``failedCount`` and no
+    ``outcome`` (with or without ``mode``), is NOT: that SDK counted a rule
+    with no constraints and a value it never read as a pass or a violation,
+    so its counts cannot say the guide was met. It is reported as an
+    unrecognised shape (UNKNOWN), never as passed. An answer read with
+    defaults rendered as a clean "Passed: 0 | Failed: 0" audit (coord finding
+    c577a740), and a ``mode`` this server does not know is not a style-guide
+    verdict whatever it carries.
     """
     report = as_dict(data)
-    if report.get("mode") not in (None, "style-guide"):
-        return False
-    return is_number(report.get("passedCount")) and is_number(report.get("failedCount"))
+    return (
+        report.get("mode") == "style-guide"
+        and report.get("outcome") in _STYLE_OUTCOMES
+        and _style_outcome_counts(report) is not None
+    )
+
+
+def _style_unknown_codes(report: dict[str, Any]) -> str:
+    """``unknownCodes`` as text; a missing or malformed list says so, never ``none``."""
+    codes = report.get("unknownCodes")
+    if not isinstance(codes, list):
+        return "codes not reported"
+    named = [str(code) for code in codes]
+    return ", ".join(named) if named else "no code reported"
+
+
+def _style_audit_verdict(report: dict[str, Any]) -> str:
+    """The audit's folded verdict and its counts, ``unknown`` said as NOT passed.
+
+    ``report`` is a style-guide audit (``_is_style_audit``). An ``unknown``
+    outcome — no result at all (``no_results``), a rule with no constraint or
+    an unresolved token (``no_expectation``), a value the element does not
+    carry (``input_missing``) — is not a pass, and the line says so with its
+    codes.
+    """
+    counts = _style_outcome_counts(report) or {}
+    outcome = report["outcome"]
+    tallies = (
+        f"Passed: {counts.get('passed')} | Failed: {counts.get('failed')} | "
+        f"Unknown: {counts.get('unknown')}"
+    )
+    if outcome == "passed":
+        head = "Outcome: PASSED"
+    elif outcome == "failed":
+        head = "Outcome: FAILED (not passed)"
+    else:
+        head = (
+            "Outcome: UNKNOWN (not passed: the audit could not decide; "
+            f"{_style_unknown_codes(report)})"
+        )
+    line = f"{head} | {tallies}"
+    if outcome != "unknown" and counts.get("unknown"):
+        line += f" | Unknown codes: {_style_unknown_codes(report)}"
+    return line
 
 
 def _field_or_unknown(row: dict[str, Any], key: str) -> str:
@@ -503,15 +574,23 @@ def _audit_unknown_shape(data: Any) -> str:
     report: dict[str, Any] = data
     mode = report.get("mode")
     if mode is None:
-        if "passedCount" not in report and "failedCount" not in report:
-            return "it carries no mode and no counts"
-        return (
-            "it carries no mode and passedCount/failedCount are missing or not numbers"
-        )
+        if _has_pre_outcome_counts(report):
+            return (
+                "it carries no mode and passedCount/failedCount with no outcome: "
+                "an SDK before three-state style rules, whose counts can include "
+                "unread values"
+            )
+        return "it carries no mode and no outcome"
     if mode == "style-guide":
+        if "outcome" not in report and _has_pre_outcome_counts(report):
+            return (
+                "its mode is 'style-guide' but it carries passedCount/failedCount "
+                "with no outcome: an SDK before three-state style rules, whose "
+                "counts can include unread values"
+            )
         return (
-            "its mode is 'style-guide' but passedCount/failedCount are missing "
-            "or not numbers"
+            "its mode is 'style-guide' but outcome/outcomeCounts are missing or "
+            "malformed"
         )
     return f"its mode {mode!r} is not one this server reads"
 
@@ -521,10 +600,11 @@ def _style_audit_unknown(data: Any) -> str:
 
     Every SDK ``/design/audit`` answer is self-describing by ``mode``
     (``specs/design-request.ts`` ``DesignAuditResponse``): ``style-guide``
-    carries ``passedCount``/``failedCount``, ``heuristic`` carries ``issues``.
-    This is the rest: no ``mode`` and no counts (an SDK or transport predating
-    the self-describing answer), a ``style-guide`` answer whose counts are
-    missing or not numbers, or a ``mode`` this server does not know. Read
+    carries ``outcome``/``outcomeCounts``, ``heuristic`` carries ``issues``.
+    This is the rest: no ``mode`` (an SDK or transport predating the
+    self-describing answer), a ``style-guide`` answer with no readable
+    ``outcome`` — including an older SDK's ``passedCount``/``failedCount``,
+    which counted unread values — or a ``mode`` this server does not know. Read
     with defaults it would render as a clean "Passed: 0 | Failed: 0" audit
     (coord finding c577a740), so it is reported as UNKNOWN instead. An
     ``issues`` list it carries is still listed: those are findings about the
@@ -703,16 +783,33 @@ def _audit_selection(report: dict[str, Any]) -> str:
     return line
 
 
-def _style_audit_findings(report: dict[str, Any], limit: int) -> list[str]:
-    """The severity counts and failing rows of a style-guide ``/design/audit``.
+def _verdict_tag(item: dict[str, Any]) -> str:
+    """`` UNKNOWN (code)`` for an ``unknown`` row or constraint, ``""`` otherwise.
 
-    ``summary.errors`` / ``summary.warnings`` / ``summary.info`` are COUNTS
-    (SDK ``specs/design-request.ts`` ``StyleGuideDesignAuditReport``); the
-    failing rows live in ``results[]`` only (an entry that is not an object
-    is counted as malformed, never dropped), bounded by the SDK's ``maxResults``
-    (``resultsTruncated``, ``listableResults``). A missing ``summary`` or count
-    renders ``unknown``, never zero; a missing ``results`` list is UNKNOWN, not
-    a clean audit.
+    A row whose ``outcome`` is absent or not one of the three is not passed
+    either, and says so rather than reading as a failure it was never shown
+    to be.
+    """
+    outcome = item.get("outcome")
+    if outcome == "unknown":
+        return f" UNKNOWN ({item.get('code') or 'no code reported'})"
+    if outcome not in _STYLE_OUTCOMES:
+        return f" outcome {outcome!r} not readable"
+    return ""
+
+
+def _style_audit_findings(report: dict[str, Any], limit: int) -> list[str]:
+    """The severity counts and not-passed rows of a style-guide ``/design/audit``.
+
+    ``summary.errors`` / ``summary.warnings`` / ``summary.info`` are COUNTS of
+    the results that did not pass, ``failed`` and ``unknown`` alike (SDK
+    ``specs/design-audit-core.ts`` ``StyleGuideDesignAuditReport``); those
+    rows live in ``results[]`` only (an entry that is not an object is
+    counted as malformed, never dropped), bounded by the SDK's ``maxResults``
+    (``resultsTruncated``, ``listableResults``). A row or constraint whose
+    ``outcome`` is not ``passed`` is listed, an ``unknown`` one tagged with its
+    code. A missing ``summary`` or count renders ``unknown``, never zero; a
+    missing ``results`` list is UNKNOWN, not a clean audit.
     """
     summary = report.get("summary")
     if isinstance(summary, dict):
@@ -723,46 +820,48 @@ def _style_audit_findings(report: dict[str, Any], limit: int) -> list[str]:
         )
     else:
         counts = "unknown (the report carried no summary)"
-    lines = [f"Failed by severity: {counts}"]
+    lines = [f"Not passed by severity: {counts}"]
 
     results = report.get("results")
     if not isinstance(results, list):
-        lines.append("Failing rows: UNKNOWN (the report carried no results list)")
+        lines.append("Rows not passed: UNKNOWN (the report carried no results list)")
         return lines
     rows = [row for row in results if isinstance(row, dict)]
-    failing = [row for row in rows if row.get("passed") is not True]
+    not_passed = [row for row in rows if row.get("outcome") != "passed"]
     if report.get("includePassed") is True:
         # listableResults (and maxResults) count passes too: the bound is
-        # stated in rows, never set against the failing count alone.
+        # stated in rows, never set against the not-passed count alone.
         lines.append(
-            f"Failing rows ({len(failing)} failing; {len(results)} rows sent incl. "
-            f"passes{_sdk_truncation_note(report, len(results), ' incl. passes')}):"
+            f"Rows not passed ({len(not_passed)} not passed; {len(results)} rows "
+            f"sent incl. passes"
+            f"{_sdk_truncation_note(report, len(results), ' incl. passes')}):"
         )
     else:
         lines.append(
-            f"Failing rows ({len(failing)} listed"
+            f"Rows not passed ({len(not_passed)} listed"
             f"{_sdk_truncation_note(report, len(results))}):"
         )
-    for row in failing[:limit]:
+    for row in not_passed[:limit]:
         eid = row.get("elementId", "?")
         rule_id = row.get("ruleId", "?")
         severity = row.get("severity", "?")
         constraints = row.get("constraintResults")
-        failed_constraints = [
+        open_constraints = [
             cr
             for cr in (constraints if isinstance(constraints, list) else [])
-            if isinstance(cr, dict) and cr.get("passed") is not True
+            if isinstance(cr, dict) and cr.get("outcome") != "passed"
         ]
-        if not failed_constraints:
-            lines.append(f"  [{eid}] {rule_id} ({severity})")
-        for cr in failed_constraints:
+        if not open_constraints:
+            lines.append(f"  [{eid}] {rule_id} ({severity}){_verdict_tag(row)}")
+        for cr in open_constraints:
+            detail = cr.get("message") or cr.get("unknownDetail") or "?"
             lines.append(
-                f"  [{eid}] {rule_id} ({severity}): {cr.get('message') or '?'}"
+                f"  [{eid}] {rule_id} ({severity}){_verdict_tag(cr)}: {detail}"
                 f" (actual {cr.get('actualValue', '?')}, expected "
                 f"{cr.get('expectedValue', '?')})"
             )
-    if len(failing) > limit:
-        lines.append(f"  ... and {len(failing) - limit} more rows not shown here")
+    if len(not_passed) > limit:
+        lines.append(f"  ... and {len(not_passed) - limit} more rows not shown here")
     malformed = len(results) - len(rows)
     if malformed:
         lines.append(f"  {malformed} malformed row(s) ignored (not an object)")
@@ -1094,7 +1193,7 @@ async def _sdk_design_audit(
             f"Style Audit: {report.get('guideName', '?')}",
             _audit_selection(report),
             f"Rules: {count_or_unknown(report.get('totalRules'))}",
-            f"Passed: {report['passedCount']} | Failed: {report['failedCount']}",
+            _style_audit_verdict(report),
             *_style_audit_findings(report, limit=show_rows),
             *rows_note,
         ]
@@ -1103,7 +1202,7 @@ async def _sdk_design_audit(
     if not isinstance(results, list) or (
         results and not any(isinstance(row, dict) for row in results)
     ):
-        # Its failing rows are UNKNOWN (no list, or no readable row):
+        # Its not-passed rows are UNKNOWN (no list, or no readable row):
         # flagged like the heuristic report with no issues list, with
         # the counts kept.
         return tool_error(style_text)
@@ -1261,10 +1360,7 @@ async def _sdk_design_review(
         )
     elif audit_resp.success:
         report = as_dict(audit_resp.data)
-        result_lines.append(
-            f"\nStyle audit: {report['passedCount']} passed, "
-            f"{report['failedCount']} failed"
-        )
+        result_lines.append(f"\nStyle audit: {_style_audit_verdict(report)}")
         result_lines.append(f"  {_audit_selection(report)}")
         result_lines.extend(
             f"  {line}" for line in _style_audit_findings(report, limit=10)
