@@ -2,6 +2,14 @@
 audit and review, image audit, quality evaluation and baseline diffs.
 
 Every tool except ``ui_audit_images`` reads the connected SDK app.
+
+Size: about 1,590 lines, past the ~1,500 the server.py split set for the
+modules it created. Kept whole on purpose: the bulk is the audit, style and
+responsive renderers, and every one of them is called only from this family's
+handlers, mostly ``sdk_design_audit``/``sdk_design_review``. Moving them to a
+module of their own would split one reply's reading from its rendering without
+removing a single dependency. Split it when a tool family of its own emerges
+from it, not to meet the line count.
 """
 
 from __future__ import annotations

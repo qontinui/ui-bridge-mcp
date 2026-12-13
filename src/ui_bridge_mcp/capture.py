@@ -20,10 +20,9 @@ from .client import (
     Unknown,
     sniff_image_format,
 )
-from .results import ToolResult
+from .results import ToolResult, tool_error
 from .results import as_dict as _as_dict
 from .results import is_number as _number
-from .results import tool_error as _tool_error
 from .screenshot import AnnotationOptions, annotate_screenshot, mime_type_for_format
 
 logger = logging.getLogger(__name__)
@@ -44,7 +43,7 @@ def _capture_target(arguments: dict[str, Any], tool: str) -> str | ToolResult:
     target = arguments.get("target")
     if isinstance(target, str) and target.strip():
         return target.strip()
-    return _tool_error(
+    return tool_error(
         f"Error: {tool} needs `target`: the app or device id the runner captures "
         "(a registered app id, a paired device id, or an adb serial). Without it "
         "the runner would capture its own window, not the SDK app."
@@ -81,7 +80,7 @@ async def _capture_frame(
             cause = resp.describe_error()
         else:
             cause = await _diagnose_capture_failure(ui_client, target, resp)
-        return _tool_error(f"Error getting screenshot: {cause}")
+        return tool_error(f"Error getting screenshot: {cause}")
     return _as_dict(resp.data)
 
 
@@ -336,7 +335,7 @@ async def _annotated_result(
     """
     fmt = _frame_format(frame)
     if fmt is None:
-        return _tool_error(_unknown_format_text(frame, "Annotated screenshot"))
+        return tool_error(_unknown_format_text(frame, "Annotated screenshot"))
     css = _css_viewport(snap_data)
     if css is None:
         scale_note = (
@@ -421,4 +420,4 @@ def _native_capture_result(data: dict[str, Any]) -> ToolResult | None:
             text += f"\n  {note}"
         if image is not None:
             images.append(image)
-    return _tool_error(text, images)
+    return tool_error(text, images)

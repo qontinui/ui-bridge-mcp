@@ -47,7 +47,6 @@ def test_no_served_tool_name_appears_twice() -> None:
     assert [name for name, n in counts.items() if n > 1] == []
 
 
-def test_the_registry_serves_the_tail_of_the_tool_list() -> None:
-    """Families leave server.py from the end, so the registry's tools are the tail."""
-    tail = server_mod.TOOLS[len(server_mod.TOOLS) - len(registry.TOOLS) :]
-    assert [t.name for t in tail] == [t.name for t in registry.TOOLS]
+def test_the_registry_serves_every_tool() -> None:
+    """server.py declares no tool of its own: every served tool is a family's."""
+    assert server_mod.TOOLS == registry.TOOLS

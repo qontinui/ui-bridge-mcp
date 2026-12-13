@@ -5,11 +5,8 @@ handler that answers each one. ``compose`` joins them, in ``FAMILIES`` order,
 into the list ``list_tools`` serves and the table ``call_tool`` dispatches
 through, and refuses at import a duplicate name, a tool nobody answers, or a
 handler for a tool nobody lists. A family is added by placing it in
-``FAMILIES`` where its tools are served: a family moved out of server.py goes
-at the very head, ahead of every family already here (families leave
-server.py from the end of its tool list backward), so the served list does
-not change; nothing is registered by side effect, so a module that is never
-listed here cannot drop its tools silently.
+``FAMILIES`` where its tools are to be served; nothing is registered by side
+effect, so a module that is never listed here cannot drop its tools silently.
 """
 
 from __future__ import annotations
@@ -23,6 +20,7 @@ from . import (
     analysis,
     change_tracking,
     clipboard,
+    control,
     design,
     forms,
     journey,
@@ -30,6 +28,7 @@ from . import (
     page,
     page_eval,
     scenes,
+    sdk_actions,
     sdk_elements,
     sdk_session,
     snapshot_diff,
@@ -69,16 +68,16 @@ def compose(
     return tools, dispatch
 
 
-# Composed in the order their tools are served. Families move out of server.py
-# from the END of its tool list backward, so this list is the served list's tail.
-# A new family that was never in server.py (scenes) was placed where it is
-# served, straight after the tools server.py declared when it was added; a
-# later move goes ahead of it, so it does not move.
+# Composed in the order their tools are served. This order is the order
+# server.py's single tool list had before it was split into these families, so
+# the served list did not change; tests/fixtures/list_tools.json pins it.
 FAMILIES: tuple[Family, ...] = (
+    control.FAMILY,
     sdk_session.FAMILY,
     clipboard.FAMILY,
     forms.FAMILY,
     sdk_elements.FAMILY,
+    sdk_actions.FAMILY,
     scenes.FAMILY,
     ai.FAMILY,
     page.FAMILY,

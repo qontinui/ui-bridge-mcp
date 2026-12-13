@@ -5,11 +5,10 @@ from __future__ import annotations
 from typing import Any
 
 from .agent_view import RefManager
-from .results import ToolResult
+from .results import ToolResult, tool_error
 from .results import as_dict as _as_dict
 from .results import is_number as _number
 from .results import text as _text
-from .results import tool_error as _tool_error
 
 
 def _change_count(changes: dict[str, Any], key: str) -> str:
@@ -30,7 +29,7 @@ def _diff_result(title: str, data: Any, missing: str) -> ToolResult:
     changed, so neither is rendered as a diff.
     """
     if data is None:
-        return _tool_error(f"{title}: no diff. {missing}")
+        return tool_error(f"{title}: no diff. {missing}")
     result = _as_dict(data)
     changes = result.get("changes")
     if isinstance(changes, dict):
@@ -52,11 +51,11 @@ def _diff_result(title: str, data: Any, missing: str) -> ToolResult:
         return _text("\n".join(lines))
     before, after = result.get("beforeCount"), result.get("afterCount")
     if _number(before) and _number(after):
-        return _tool_error(
+        return tool_error(
             f"{title}: what changed is UNKNOWN. This transport sends element "
             f"counts, not a diff: {before} elements then, {after} now."
         )
-    return _tool_error(
+    return tool_error(
         f"{title}: UNKNOWN; the response carried no diff, so this transport "
         "does not compute one."
     )
@@ -78,10 +77,10 @@ def _categorized_diff_result(data: Any) -> ToolResult:
     """
     result = _as_dict(data)
     if not result:
-        return _tool_error("No previous diff to categorize.")
+        return tool_error("No previous diff to categorize.")
     category = result.get("category")
     if category not in _CHANGE_CATEGORIES:
-        return _tool_error(
+        return tool_error(
             "Diff category UNKNOWN: the response named no category the SDK "
             f"defines (got {category!r})."
         )
@@ -100,14 +99,14 @@ def _diff_summary_result(data: Any) -> ToolResult:
     """A diff summary. No ``summary`` in the response is UNKNOWN, not "No changes"."""
     summary = _as_dict(data).get("summary")
     if summary == _RELAY_SUMMARY_STUB:
-        return _tool_error(
+        return tool_error(
             f"Diff summary UNKNOWN: '{_RELAY_SUMMARY_STUB}' is the browser relay's "
             "fixed answer, not a summary of any diff (the SDK answers a missing "
             "diff with NO_DIFF)."
         )
     if isinstance(summary, str):
         return _text(summary or "(empty summary)")
-    return _tool_error(
+    return tool_error(
         f"Diff summary UNKNOWN: the response carried no summary (got {summary!r})."
     )
 
@@ -122,7 +121,7 @@ def _structured_changes_result(data: Any) -> ToolResult:
     result = _as_dict(data)
     has_structured = result.get("hasStructuredData")
     if not isinstance(has_structured, bool):
-        return _tool_error(
+        return tool_error(
             "Structured change analysis UNKNOWN: the response carried no "
             "'hasStructuredData'; this transport does not analyze structured "
             "changes."

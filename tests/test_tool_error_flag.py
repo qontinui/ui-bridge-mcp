@@ -281,10 +281,8 @@ def _is_flagging_call(node: ast.expr | None) -> bool:
     )
 
 
-# The flagging helpers, by the names a module calls them: ``results`` exports
-# them unprefixed; server.py imports them under ``_``-prefixed aliases until its
-# last family moves out.
-_FLAGGING = ("error_result", "tool_error", "_error_result", "_tool_error")
+# The flagging helpers, by the names ``results`` exports them under.
+_FLAGGING = ("error_result", "tool_error")
 
 
 def test_every_failed_response_branch_returns_a_flagged_error() -> None:
@@ -451,9 +449,9 @@ def _unreached_failure_sites() -> list[str]:
             continue
         assert isinstance(node.func, ast.Name)
         function = enclosing_function(node)
-        if function is None or function.name in ("_error_result", "error_result"):
+        if function is None or function.name == "error_result":
             continue
-        helper = node.func.id.lstrip("_")
+        helper = node.func.id
         message = _site_template(node.args[0]) if node.args else ""
         if helper == "tool_error" and message.startswith("Error"):
             continue  # test_no_error_text_is_returned_unflagged reaches it
@@ -882,7 +880,7 @@ FAILURE_PATHS: list[FailurePath] = [
         )
     ],
     FailurePath(
-        "ui_health: Runner not accessible: {}",
+        "_ui_health: Runner not accessible: {}",
         "ui_health",
         {},
         {"/health": {"success": False, "error": "down"}},
