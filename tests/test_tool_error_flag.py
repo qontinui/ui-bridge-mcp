@@ -808,7 +808,7 @@ FAILURE_PATHS: list[FailurePath] = [
     ],
     *[
         FailurePath(
-            f"{tool}: _format_fill_result(failed_fill)",
+            f"_{tool}: _format_fill_result(failed_fill)",
             tool,
             FILL_REQUEST,
             {path: ok(FAILED_FILL)},
@@ -1139,7 +1139,7 @@ FAILURE_PATHS: list[FailurePath] = [
         "Nothing clicked:",
     ),
     FailurePath(
-        "sdk_status: SDK connection UNKNOWN: the response carried no boolean "
+        "_sdk_status: SDK connection UNKNOWN: the response carried no boolean "
         "'connected' (got {}). This is not 'not connected'.",
         "sdk_status",
         {},

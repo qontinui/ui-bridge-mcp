@@ -22,13 +22,16 @@ from . import (
     ai,
     analysis,
     change_tracking,
+    clipboard,
     design,
+    forms,
     journey,
     network,
     page,
     page_eval,
     scenes,
     sdk_elements,
+    sdk_session,
     snapshot_diff,
     undo,
     visual,
@@ -72,6 +75,9 @@ def compose(
 # served, straight after the tools server.py declared when it was added; a
 # later move goes ahead of it, so it does not move.
 FAMILIES: tuple[Family, ...] = (
+    sdk_session.FAMILY,
+    clipboard.FAMILY,
+    forms.FAMILY,
     sdk_elements.FAMILY,
     scenes.FAMILY,
     ai.FAMILY,
