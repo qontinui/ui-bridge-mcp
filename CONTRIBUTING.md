@@ -18,19 +18,19 @@ git commit -s -m "your message"
 
 ## Code style
 
-This repository follows the conventions documented in `CLAUDE.md` (project root). Highlights:
+This repository follows these conventions:
 
 - Edit existing files in preference to creating new ones; keep changes scoped to the task.
 - No comments unless the *why* is non-obvious. Don't narrate what well-named code already says.
 - No backwards-compatibility shims unless explicitly requested.
-- For Python: Black + ruff. For TypeScript/JavaScript: project's Prettier + ESLint config. For Rust: `cargo fmt` + `cargo clippy`.
-- Run the test suite before opening a PR. CI will reject unformatted or lint-failing code.
+- Format with `ruff format src`, lint with `ruff check .`, type-check with `mypy --strict src tests` (strict mode is also set in `pyproject.toml`), and test with `pytest`. ruff, mypy and pytest are Poetry dev dependencies, so run them through `poetry run`. The README's Development section lists the same commands.
+- CI (`.github/workflows/qontinui-ci.yml`, job `test`) runs on every pull request: `pre-commit run --all-files` (`check-yaml`, `check-added-large-files`, `ruff --fix` and `mypy --strict`), then `pytest`. A lint, type-check or test failure fails the pull request. CI does not check formatting, so run `ruff format src` yourself before opening one.
 
 ## Submitting a change
 
 1. Fork the repository and create a feature branch.
 2. Make your change. Add tests where appropriate.
-3. Run the local checks (lint, format, tests) — the per-repo `README` documents the exact commands.
+3. Run the local checks (format, lint, type-check, tests) — the Code style section above names the commands.
 4. Open a pull request against `master`. Describe the *why* in the PR body, not the *what* — the diff already shows the *what*.
 5. Sign off every commit (`git commit -s`) — see the DCO section above.
 6. A maintainer will review. Expect feedback; we keep the bar high because every change becomes part of the shipped product.
