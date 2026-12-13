@@ -405,33 +405,6 @@ def _unreached_failure_sites() -> list[str]:
                 return node
         return None
 
-    def tool_branch(node: ast.AST) -> str:
-        while node in parents:
-            parent = parents[node]
-            if isinstance(parent, ast.If) and node in parent.body:
-                test = parent.test
-                if (
-                    isinstance(test, ast.Compare)
-                    and isinstance(test.left, ast.Name)
-                    and test.left.id == "name"
-                    and len(test.ops) == 1
-                ):
-                    target = test.comparators[0]
-                    if isinstance(test.ops[0], ast.Eq) and isinstance(
-                        target, ast.Constant
-                    ):
-                        return str(target.value)
-                    if isinstance(test.ops[0], ast.In) and isinstance(
-                        target, ast.Tuple
-                    ):
-                        return "|".join(
-                            str(e.value)
-                            for e in target.elts
-                            if isinstance(e, ast.Constant)
-                        )
-            node = parent
-        return "call_tool"
-
     def in_failed_response_branch(node: ast.Call) -> bool:
         ret = parents.get(node)
         if not (isinstance(ret, ast.Return) and ret.value is node):
@@ -457,7 +430,7 @@ def _unreached_failure_sites() -> list[str]:
             continue  # test_no_error_text_is_returned_unflagged reaches it
         if id(function) in dispatch and in_failed_response_branch(node):
             continue  # test_every_failed_response_branch_... reaches it
-        scope = tool_branch(node) if function.name == "call_tool" else function.name
+        scope = function.name
         if helper == "error_result":
             message = f"error_result({', '.join(ast.unparse(a) for a in node.args)})"
         sites.append(f"{scope}: {message}")
