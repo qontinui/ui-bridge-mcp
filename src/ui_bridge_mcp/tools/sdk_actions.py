@@ -245,9 +245,8 @@ def _idle_wait_line(wait_after: Any, data: Any) -> str | None:
     how long the wait took, not why it ended, so the line says no more. A wait
     that times out is not a failure, so the line sits beside the success. An
     answer with no ``idleWaitMs`` does not say the app waited: an app predating
-    the wait on this door ignores ``waitAfter`` and answers at once, and the
-    runner's own-webview fallback carries the field as a param the action
-    never reads. Whether it waited is then UNKNOWN, never a settle.
+    the wait on this door ignores ``waitAfter`` and answers at once. Whether it
+    waited is then UNKNOWN, never a settle.
     """
     if wait_after is None:
         return None
@@ -256,8 +255,7 @@ def _idle_wait_line(wait_after: Any, data: Any) -> str | None:
         return (
             "Wait after the action: UNKNOWN. The app reported no idleWaitMs, so "
             "it may not have waited (an app on a ui-bridge release without "
-            "waitAfter on this door, or the runner's own-webview fallback, does "
-            "not run the wait)."
+            "waitAfter on this door ignores it)."
         )
     return f"Wait after the action: {waited}."
 
@@ -517,7 +515,7 @@ def _route_id_problem(argument: str, value: Any, *, in_path: bool = True) -> str
 # it. The app reads it on both doors (ui-bridge ``control/wait-after.ts``):
 # ``waitAfter`` names what must go idle, and the two modifiers are read only
 # beside it. 29000 is the wire doors' bound (``MAX_ACTION_WAIT_TIMEOUT_MS``).
-# ``wait_after`` is an ``anyOf`` on purpose: the app takes four shapes (a signal
+# ``wait_after`` is an ``anyOf`` on purpose: the app takes three shapes (a signal
 # name or 'idle', a list of names, an indicator object), and a single type
 # would let a client send a shape the app refuses only after the call.
 WAIT_AFTER_PROPERTIES: dict[str, Any] = {
@@ -713,9 +711,10 @@ either.
 A batch is ONE call to the app, and the runner gives up on any call to an app
 after 30 seconds. The waits, the time each componentAction step is given
 (its timeoutMs), and each step's wait after its action (waitAfterTimeout,
-10 seconds when waitAfter is sent without one) count toward it. A batch still running then fails with a
-timeout error while the app may keep running its steps, so their outcome is
-UNKNOWN, not failed: keep a batch's planned time well under 30 seconds.
+10 seconds when waitAfter is sent without one) count toward it. A batch
+still running then fails with a timeout error while the app may keep
+running its steps, so their outcome is UNKNOWN, not failed: keep a batch's
+planned time well under 30 seconds.
 
 Step forms:
   {"type": "action", "id": "<elementId>", "request": {"action": "<action>", "params": {...}}}
@@ -731,9 +730,9 @@ and actionId it takes that tool's request, all optional, under the app's own
 names: params, verifyEffect (not verify_effect), timeoutMs (not
 timeout_ms), waitAfter, waitAfterTimeout, waitAfterMinStable (not
 wait_after, ...) and requestId. An action step takes the same three wait
-fields inside its request. Its entry carries the action's own answer (result, effectVerification),
-and an action the app refuses fails the batch exactly as a failed action step
-does. A step runs in the tab its batch was sent to, so a componentAction step
+fields inside its request. Its entry carries the action's own answer
+(result, effectVerification), and an action the app refuses fails the batch
+exactly as a failed action step does. A step runs in the tab its batch was sent to, so a componentAction step
 that carries tabId or targetTabId as a key of its own, with any value, is
 refused as that step and runs nothing.
 

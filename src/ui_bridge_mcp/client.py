@@ -311,8 +311,9 @@ def _control_batch_timeout(steps: list[dict[str, Any]]) -> float:
     action run, and the wait after each ``action`` and ``componentAction`` step
     (its ``waitAfterTimeout``, or the app's 10 s default beside a bare
     ``waitAfter``; an ``action`` step carries it in its ``request``, or on the
-    step itself in the flat spelling). The wait is that plan plus slack and never under the default, so
-    a call the runner would still answer is not cut off here.
+    step itself in the flat spelling). The wait is that plan plus slack and
+    never under the default, so a call the runner would still answer is not
+    cut off here.
 
     It does not promise that the batch's own answer arrives. The runner gives up
     on every call to an app after 30 seconds, whatever the plan says
