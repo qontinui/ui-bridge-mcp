@@ -1358,6 +1358,47 @@
      "minimum": 0,
      "description": "The action's own timeout in milliseconds: the app abandons the action when it elapses. Omitted: none. The runner gives up on any call to an app after 30 seconds whatever this says: an action still running then fails with a timeout error while the app may keep running it, so its outcome is UNKNOWN, not failed."
     },
+    "wait_after": {
+     "anyOf": [
+      {
+       "type": "string",
+       "minLength": 1
+      },
+      {
+       "type": "array",
+       "items": {
+        "type": "string",
+        "minLength": 1
+       },
+       "minItems": 1
+      },
+      {
+       "type": "object",
+       "properties": {
+        "indicator": {
+         "type": "string",
+         "minLength": 1
+        }
+       },
+       "required": [
+        "indicator"
+       ],
+       "additionalProperties": false
+      }
+     ],
+     "description": "Once the action has succeeded, wait until this is idle before answering: 'idle' (every idle signal), one signal name ('network', 'dom', ...), a list of signal names, or {\"indicator\": \"<css selector>\"} (wait for that element to go away). The answer then carries idleWaitMs. A wait that runs out is not a failure: the action succeeded. Omitted: no wait. An app on a ui-bridge release without the wait on this door ignores it and answers without waiting; the reply then says the wait is UNKNOWN."
+    },
+    "wait_after_timeout": {
+     "type": "number",
+     "minimum": 0,
+     "maximum": 29000,
+     "description": "The longest the wait after the action may run, in milliseconds. Omitted: the app's default, 10000. At most 29000, the app's bound for one wait. Read only beside wait_after. The action and the wait share the runner's 30 second budget for one call to an app: past it the call fails with a timeout while the app may still be running it, so its outcome is UNKNOWN, not failed."
+    },
+    "wait_after_min_stable": {
+     "type": "number",
+     "minimum": 0,
+     "description": "How long idle must hold before the wait ends, in milliseconds. Omitted: the app's default, 300. Read only beside wait_after."
+    },
     "app_id": {
      "type": "string",
      "minLength": 1,
@@ -1389,6 +1430,47 @@
     "params": {
      "type": "object",
      "description": "The action's params, e.g. {\"text\": \"hello\"} for type"
+    },
+    "wait_after": {
+     "anyOf": [
+      {
+       "type": "string",
+       "minLength": 1
+      },
+      {
+       "type": "array",
+       "items": {
+        "type": "string",
+        "minLength": 1
+       },
+       "minItems": 1
+      },
+      {
+       "type": "object",
+       "properties": {
+        "indicator": {
+         "type": "string",
+         "minLength": 1
+        }
+       },
+       "required": [
+        "indicator"
+       ],
+       "additionalProperties": false
+      }
+     ],
+     "description": "Once the action has succeeded, wait until this is idle before answering: 'idle' (every idle signal), one signal name ('network', 'dom', ...), a list of signal names, or {\"indicator\": \"<css selector>\"} (wait for that element to go away). The answer then carries idleWaitMs. A wait that runs out is not a failure: the action succeeded. Omitted: no wait. An app on a ui-bridge release without the wait on this door ignores it and answers without waiting; the reply then says the wait is UNKNOWN."
+    },
+    "wait_after_timeout": {
+     "type": "number",
+     "minimum": 0,
+     "maximum": 29000,
+     "description": "The longest the wait after the action may run, in milliseconds. Omitted: the app's default, 10000. At most 29000, the app's bound for one wait. Read only beside wait_after. The action and the wait share the runner's 30 second budget for one call to an app: past it the call fails with a timeout while the app may still be running it, so its outcome is UNKNOWN, not failed."
+    },
+    "wait_after_min_stable": {
+     "type": "number",
+     "minimum": 0,
+     "description": "How long idle must hold before the wait ends, in milliseconds. Omitted: the app's default, 300. Read only beside wait_after."
     }
    },
    "required": [
@@ -1400,7 +1482,7 @@
  },
  {
   "name": "sdk_control_batch",
-  "description": "Run an ordered batch of steps in the SDK app as one command.\n\nEach step is an action on an element, an action on a component, a wait, or a\nsnapshot. The batch runs in the app without a round trip per step and answers\nwith one entry per step that ran: its verdict, its timing and its own answer\n(an action's result, and its effect verification when one was asked for).\n\nWith stop_on_error (the default) the first failed step ends the batch, and the\nsteps after it are reported as not run. A failed batch is an error. It lists the\nsteps that ran only where the app's failed answer reaches this server whole, as\na WebSocket app's does. An HTTP app's failed batch arrives as its error alone,\nand the reply then says the per-step results are UNAVAILABLE: which steps ran,\nand whether any took effect, is UNKNOWN, so read the app's state before assuming\neither.\n\nA batch is ONE call to the app, and the runner gives up on any call to an app\nafter 30 seconds. The waits, and the time each componentAction step is given\n(its timeoutMs), count toward it. A batch still running then fails with a\ntimeout error while the app may keep running its steps, so their outcome is\nUNKNOWN, not failed: keep a batch's planned time well under 30 seconds.\n\nStep forms:\n  {\"type\": \"action\", \"id\": \"<elementId>\", \"request\": {\"action\": \"<action>\", \"params\": {...}}}\n  {\"type\": \"componentAction\", \"componentId\": \"<componentId>\", \"actionId\": \"<actionId>\", \"params\": {...}}\n  {\"type\": \"wait\", \"ms\": <milliseconds>}\n  {\"type\": \"snapshot\"}\nGive any step a \"label\" and it is echoed on its entry. Element ids are registered\nIDs (a Scene Bridge entity is 'scene:<sceneId>:<entityId>'); agent refs like @e1\nare not resolved inside steps.\n\nA componentAction step is sdk_component_action as one step. Beside componentId\nand actionId it takes that tool's request, all optional, under the app's own\nnames: params, verifyEffect (not verify_effect), timeoutMs (not timeout_ms) and\nrequestId. Its entry carries the action's own answer (result, effectVerification),\nand an action the app refuses fails the batch exactly as a failed action step\ndoes. A step runs in the tab its batch was sent to, so a componentAction step\nthat carries tabId or targetTabId as a key of its own, with any value, is\nrefused as that step and runs nothing.\n\nExample, a Scene Bridge flow as ONE call, on an app that opted into the dev time\ncontrols (see sdk_component_action): freeze the scene, set the camera, step one\nframe, then snapshot:\n  [{\"type\": \"componentAction\", \"componentId\": \"scene:main\", \"actionId\": \"time.freeze\"},\n   {\"type\": \"componentAction\", \"componentId\": \"scene:main\", \"actionId\": \"camera.set\",\n    \"params\": {\"position\": [0, 2, 5], \"target\": [0, 0, 0]}},\n   {\"type\": \"componentAction\", \"componentId\": \"scene:main\", \"actionId\": \"time.step\",\n    \"params\": {\"n\": 1}},\n   {\"type\": \"snapshot\"}]\n\nAn app whose ui-bridge predates the componentAction step refuses it as an\nunknown step, which is reported as a failed batch. Send those actions one at a\ntime with sdk_component_action instead.",
+  "description": "Run an ordered batch of steps in the SDK app as one command.\n\nEach step is an action on an element, an action on a component, a wait, or a\nsnapshot. The batch runs in the app without a round trip per step and answers\nwith one entry per step that ran: its verdict, its timing and its own answer\n(an action's result, and its effect verification when one was asked for).\n\nWith stop_on_error (the default) the first failed step ends the batch, and the\nsteps after it are reported as not run. A failed batch is an error. It lists the\nsteps that ran only where the app's failed answer reaches this server whole, as\na WebSocket app's does. An HTTP app's failed batch arrives as its error alone,\nand the reply then says the per-step results are UNAVAILABLE: which steps ran,\nand whether any took effect, is UNKNOWN, so read the app's state before assuming\neither.\n\nA batch is ONE call to the app, and the runner gives up on any call to an app\nafter 30 seconds. The waits, the time each componentAction step is given\n(its timeoutMs), and each step's wait after its action (waitAfterTimeout,\n10 seconds when waitAfter is sent without one) count toward it. A batch still running then fails with a\ntimeout error while the app may keep running its steps, so their outcome is\nUNKNOWN, not failed: keep a batch's planned time well under 30 seconds.\n\nStep forms:\n  {\"type\": \"action\", \"id\": \"<elementId>\", \"request\": {\"action\": \"<action>\", \"params\": {...}}}\n  {\"type\": \"componentAction\", \"componentId\": \"<componentId>\", \"actionId\": \"<actionId>\", \"params\": {...}}\n  {\"type\": \"wait\", \"ms\": <milliseconds>}\n  {\"type\": \"snapshot\"}\nGive any step a \"label\" and it is echoed on its entry. Element ids are registered\nIDs (a Scene Bridge entity is 'scene:<sceneId>:<entityId>'); agent refs like @e1\nare not resolved inside steps.\n\nA componentAction step is sdk_component_action as one step. Beside componentId\nand actionId it takes that tool's request, all optional, under the app's own\nnames: params, verifyEffect (not verify_effect), timeoutMs (not\ntimeout_ms), waitAfter, waitAfterTimeout, waitAfterMinStable (not\nwait_after, ...) and requestId. An action step takes the same three wait\nfields inside its request. Its entry carries the action's own answer (result, effectVerification),\nand an action the app refuses fails the batch exactly as a failed action step\ndoes. A step runs in the tab its batch was sent to, so a componentAction step\nthat carries tabId or targetTabId as a key of its own, with any value, is\nrefused as that step and runs nothing.\n\nExample, a Scene Bridge flow as ONE call, on an app that opted into the dev time\ncontrols (see sdk_component_action): freeze the scene, set the camera, step one\nframe, then snapshot:\n  [{\"type\": \"componentAction\", \"componentId\": \"scene:main\", \"actionId\": \"time.freeze\"},\n   {\"type\": \"componentAction\", \"componentId\": \"scene:main\", \"actionId\": \"camera.set\",\n    \"params\": {\"position\": [0, 2, 5], \"target\": [0, 0, 0]}},\n   {\"type\": \"componentAction\", \"componentId\": \"scene:main\", \"actionId\": \"time.step\",\n    \"params\": {\"n\": 1}},\n   {\"type\": \"snapshot\"}]\n\nAn app whose ui-bridge predates the componentAction step refuses it as an\nunknown step, which is reported as a failed batch. Send those actions one at a\ntime with sdk_component_action instead.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -1451,6 +1533,17 @@
        "timeoutMs": {
         "type": "number",
         "description": "componentAction step: the action's own timeout in milliseconds (the runner gives up on the whole call after 30 seconds)"
+       },
+       "waitAfter": {
+        "description": "componentAction step: wait until this is idle after the action, as sdk_component_action's wait_after reads it (an action step puts it in its request)"
+       },
+       "waitAfterTimeout": {
+        "type": "number",
+        "description": "componentAction step: the longest the wait after the action may run, in milliseconds (10000 when omitted beside waitAfter; it counts toward the runner's 30 seconds)"
+       },
+       "waitAfterMinStable": {
+        "type": "number",
+        "description": "componentAction step: how long idle must hold, in milliseconds (300 when omitted)"
        },
        "requestId": {
         "type": "string",

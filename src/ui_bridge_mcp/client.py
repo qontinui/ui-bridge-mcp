@@ -238,25 +238,67 @@ def _finite_ms(value: Any) -> float | None:
     return milliseconds if math.isfinite(milliseconds) and milliseconds >= 0 else None
 
 
-def _component_action_timeout(timeout_ms: Any) -> float:
-    """An HTTP timeout sized by the action's own ``timeoutMs``.
+# The app's wait after an action when a request asks for one and sends no
+# ``waitAfterTimeout`` (ui-bridge ``control/wait-after.ts``,
+# ``DEFAULT_WAIT_AFTER_TIMEOUT_MS``).
+DEFAULT_WAIT_AFTER_TIMEOUT_MS = 10000.0
 
-    The wait is ``timeoutMs`` plus slack and never under the default, so a call
-    the runner would still answer is not cut off here. It does not promise that
-    the app's own answer arrives: the runner gives up on every call to an app
-    after 30 seconds, whatever ``timeoutMs`` says (``HTTP_DISPATCH_TIMEOUT`` in
-    the runner's ``app_dispatch.rs``, ``DEFAULT_COMMAND_TIMEOUT`` in
+
+def _wait_after_ms(wait_after: Any, wait_after_timeout: Any) -> float:
+    """How long the app may wait after the action, in milliseconds.
+
+    The app waits only when ``waitAfter`` asks for a wait: anything but ``None``
+    (ui-bridge ``control/wait-after.ts``; a ``waitAfterTimeout`` on its own never
+    asks). It then waits up to ``waitAfterTimeout``, or the app's own default
+    when that is absent. A ``waitAfterTimeout`` that is not a finite,
+    non-negative number is one the app refuses before the action runs, so it
+    adds nothing here.
+    """
+    if wait_after is None:
+        return 0.0
+    if wait_after_timeout is None:
+        return DEFAULT_WAIT_AFTER_TIMEOUT_MS
+    return _finite_ms(wait_after_timeout) or 0.0
+
+
+def _wait_after_fields(
+    wait_after: Any, wait_after_timeout: Any, wait_after_min_stable: Any
+) -> dict[str, Any]:
+    """The wait-after fields of an action's body, each only when it is given."""
+    fields = {
+        "waitAfter": wait_after,
+        "waitAfterTimeout": wait_after_timeout,
+        "waitAfterMinStable": wait_after_min_stable,
+    }
+    return {key: value for key, value in fields.items() if value is not None}
+
+
+def _component_action_timeout(
+    timeout_ms: Any, wait_after: Any = None, wait_after_timeout: Any = None
+) -> float:
+    """An HTTP timeout sized by the action's own ``timeoutMs`` and its wait.
+
+    The request can last as long as the action may run (``timeoutMs``) and then
+    as long as the wait after it may run (``waitAfterTimeout``, or the app's
+    default when ``waitAfter`` asks for a wait without one). The HTTP wait is
+    their sum plus slack and never under the default, so a call the runner would
+    still answer is not cut off here. It does not promise that the app's own
+    answer arrives: the runner gives up on every call to an app after 30
+    seconds, whatever ``timeoutMs`` says (``HTTP_DISPATCH_TIMEOUT`` in the
+    runner's ``app_dispatch.rs``, ``DEFAULT_COMMAND_TIMEOUT`` in
     ``command_relay.rs``). Past that the reply is the runner's own timeout
     error, not the app's, and the action's outcome is UNKNOWN: the app may still
     be running it. No ``timeoutMs`` means the action has no timeout of its own,
-    and the default applies. A value that is not a finite, non-negative number
+    and only the wait counts. A value that is not a finite, non-negative number
     is ignored, not coerced. The result is one float, which httpx applies to
     connect, write, pool and read alike, not for the read phase only.
     """
-    action_ms = _finite_ms(timeout_ms)
-    if action_ms is None:
+    planned_ms = (_finite_ms(timeout_ms) or 0.0) + _wait_after_ms(
+        wait_after, wait_after_timeout
+    )
+    if planned_ms == 0.0:
         return DEFAULT_TIMEOUT
-    return max(DEFAULT_TIMEOUT, action_ms / 1000 + EXECUTE_WITH_DIFF_TIMEOUT_SLACK)
+    return max(DEFAULT_TIMEOUT, planned_ms / 1000 + EXECUTE_WITH_DIFF_TIMEOUT_SLACK)
 
 
 def _control_batch_timeout(steps: list[dict[str, Any]]) -> float:
@@ -266,7 +308,10 @@ def _control_batch_timeout(steps: list[dict[str, Any]]) -> float:
     request can last as long as the steps may take: each ``wait`` step's ``ms``
     (the app's own grammar bounds the total, ``MAX_BATCH_TOTAL_WAIT_MS``) and
     each ``componentAction`` step's ``timeoutMs``, the longest the app lets that
-    action run. The wait is that plan plus slack and never under the default, so
+    action run, and the wait after each ``action`` and ``componentAction`` step
+    (its ``waitAfterTimeout``, or the app's 10 s default beside a bare
+    ``waitAfter``; an ``action`` step carries it in its ``request``, or on the
+    step itself in the flat spelling). The wait is that plan plus slack and never under the default, so
     a call the runner would still answer is not cut off here.
 
     It does not promise that the batch's own answer arrives. The runner gives up
@@ -294,6 +339,17 @@ def _control_batch_timeout(steps: list[dict[str, Any]]) -> float:
             planned_ms += _finite_ms(step.get("ms")) or 0.0
         elif step.get("type") == "componentAction":
             planned_ms += _finite_ms(step.get("timeoutMs")) or 0.0
+            planned_ms += _wait_after_ms(
+                step.get("waitAfter"), step.get("waitAfterTimeout")
+            )
+        elif step.get("type") == "action":
+            # The request object, or the step itself in the flat spelling the
+            # app also reads (ui-bridge ``control-batch.ts``, ``readStep``).
+            request = step.get("request")
+            source = request if isinstance(request, dict) else step
+            planned_ms += _wait_after_ms(
+                source.get("waitAfter"), source.get("waitAfterTimeout")
+            )
     return max(DEFAULT_TIMEOUT, planned_ms / 1000 + EXECUTE_WITH_DIFF_TIMEOUT_SLACK)
 
 
@@ -1466,7 +1522,14 @@ class UIBridgeClient:
         return await self._request("GET", f"/ui-bridge/sdk/element/{element_id}")
 
     async def sdk_element_action(
-        self, element_id: str, action: str, params: dict[str, Any] | None = None
+        self,
+        element_id: str,
+        action: str,
+        params: dict[str, Any] | None = None,
+        *,
+        wait_after: str | list[str] | dict[str, Any] | None = None,
+        wait_after_timeout: int | float | None = None,
+        wait_after_min_stable: int | float | None = None,
     ) -> UIBridgeResponse:
         """Execute an action on an element.
 
@@ -1479,14 +1542,26 @@ class UIBridgeClient:
             element_id: The element's registered ID.
             action: Action to perform (click, type, focus, hover, or a custom name).
             params: Optional params (e.g., {"text": "hello"} for type).
+            wait_after: Once the action has succeeded, wait until this is
+                idle before answering, as ``sdk_component_action`` reads it;
+                the answer then carries ``idleWaitMs``. ``None`` sends nothing.
+            wait_after_timeout: The longest the wait may run, in milliseconds.
+            wait_after_min_stable: How long idle must hold, in milliseconds.
+
+        The HTTP timeout outlasts the wait the request plans
+        (``_component_action_timeout`` with no action timeout of its own).
         """
         body: dict[str, Any] = {"action": action}
         if params:
             body["params"] = params
+        body.update(
+            _wait_after_fields(wait_after, wait_after_timeout, wait_after_min_stable)
+        )
         return await self._request(
             "POST",
             f"/ui-bridge/sdk/element/{quote(element_id, safe='')}/action",
             body,
+            timeout=_component_action_timeout(None, wait_after, wait_after_timeout),
             bare_outcome=True,
         )
 
@@ -1509,14 +1584,15 @@ class UIBridgeClient:
         ``producer_failed``. Which steps ran is then UNKNOWN.
 
         The HTTP timeout outlasts the batch's planned time (see
-        ``_control_batch_timeout``): the sum of the waits' ``ms`` and the
-        component actions' ``timeoutMs``, each read from the step's top level.
+        ``_control_batch_timeout``): the sum of the waits' ``ms``, the
+        component actions' ``timeoutMs`` and every step's wait after its action.
 
         Args:
             steps: The steps, each ``{"type": "action", "id": ..., "request": {...}}``,
                 ``{"type": "componentAction", "componentId": ..., "actionId": ...}``
                 (with the component action's own optional ``params``,
-                ``verifyEffect``, ``timeoutMs`` and ``requestId``),
+                ``verifyEffect``, ``timeoutMs``, ``waitAfter``,
+                ``waitAfterTimeout``, ``waitAfterMinStable`` and ``requestId``),
                 ``{"type": "wait", "ms": ...}`` or ``{"type": "snapshot"}``, with
                 an optional string ``label``.
             stop_on_error: Stop at the first failed step. ``None`` sends nothing,
@@ -1766,6 +1842,9 @@ class UIBridgeClient:
         *,
         verify_effect: bool | None = None,
         timeout_ms: int | float | None = None,
+        wait_after: str | list[str] | dict[str, Any] | None = None,
+        wait_after_timeout: int | float | None = None,
+        wait_after_min_stable: int | float | None = None,
         app_id: str | None = None,
     ) -> UIBridgeResponse:
         """Invoke a registered action on a component.
@@ -1786,6 +1865,20 @@ class UIBridgeClient:
                 sends nothing, and the app decides.
             timeout_ms: The action's own timeout, in milliseconds. The app
                 abandons the action when it elapses; ``None`` sends nothing.
+            wait_after: Once the action has succeeded, wait until this is
+                idle before answering: ``"idle"`` (every idle signal), one
+                signal name (``"network"``, ``"dom"``, ...), a list of signal
+                names, or ``{"indicator": "<css selector>"}`` (wait for that
+                element to go away). The answer then carries ``idleWaitMs``.
+                ``None`` sends nothing, and the app answers without waiting.
+                Only an app on a ui-bridge release carrying the component
+                ``waitAfter`` (plan 2026-12-13-game-bridge-followups-residue,
+                Phase 2) reads it; an older app ignores it and does not wait.
+            wait_after_timeout: The longest the wait may run, in milliseconds
+                (the app's default is 10000; it refuses more than 29000 on a
+                wire route). Read only beside ``wait_after``.
+            wait_after_min_stable: How long idle must hold, in milliseconds
+                (the app's default is 300). Read only beside ``wait_after``.
             app_id: Dispatch to this registered app directly, instead of the
                 active SDK connection (the runner's ``?app_id=`` entry point).
         """
@@ -1796,6 +1889,9 @@ class UIBridgeClient:
             body["verifyEffect"] = verify_effect
         if timeout_ms is not None:
             body["timeoutMs"] = timeout_ms
+        body.update(
+            _wait_after_fields(wait_after, wait_after_timeout, wait_after_min_stable)
+        )
         endpoint = (
             f"/ui-bridge/sdk/component/{quote(component_id, safe='')}"
             f"/action/{quote(action_id, safe='')}"
@@ -1806,7 +1902,9 @@ class UIBridgeClient:
             "POST",
             endpoint,
             body,
-            timeout=_component_action_timeout(timeout_ms),
+            timeout=_component_action_timeout(
+                timeout_ms, wait_after, wait_after_timeout
+            ),
             bare_outcome=True,
         )
 

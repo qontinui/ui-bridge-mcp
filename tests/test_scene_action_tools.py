@@ -2827,3 +2827,266 @@ def test_a_failure_nested_in_an_envelope_names_the_inner_code_first(
     assert text(call("sdk_component_action", freeze)) == (
         "Error: [code=ENVELOPE status=200] no"
     )
+
+
+# =============================================================================
+# The wait after an action: waitAfter on sdk_component_action and
+# sdk_element_action (plan 2026-12-14-game-bridge-residue-followups, Phase 4)
+# =============================================================================
+#
+# The app waits after the action until what ``waitAfter`` names is idle, for up
+# to ``waitAfterTimeout`` or its own 10 s default (ui-bridge
+# ``control/wait-after.ts``), and answers ``idleWaitMs``. The request lasts the
+# action plus the wait, so the HTTP timeout counts both.
+
+WAIT_ARGUMENTS = {
+    "wait_after": "idle",
+    "wait_after_timeout": 5000,
+    "wait_after_min_stable": 200,
+}
+WAIT_BODY = {"waitAfter": "idle", "waitAfterTimeout": 5000, "waitAfterMinStable": 200}
+
+
+@pytest.mark.parametrize(
+    ("tool", "path", "arguments", "base_body"),
+    [
+        pytest.param(
+            "sdk_component_action",
+            FREEZE,
+            {"component_id": "scene:main", "action_id": "time.freeze"},
+            {},
+            id="component action",
+        ),
+        pytest.param(
+            "sdk_element_action",
+            CUBE_ACTION,
+            {"element_id": CUBE, "action": "spin"},
+            {"action": "spin"},
+            id="element action",
+        ),
+    ],
+)
+@pytest.mark.parametrize("asked", [True, False], ids=["asked", "not asked"])
+def test_an_action_sends_the_wait_fields_only_when_given(
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    path: str,
+    arguments: dict[str, Any],
+    base_body: dict[str, Any],
+    asked: bool,
+) -> None:
+    runner = answering(monkeypatch, {path: ok(acted(idleWaitMs=320))})
+    sent = {**arguments, **WAIT_ARGUMENTS} if asked else arguments
+    result = call(tool, sent)
+    assert result.isError is False
+    assert runner.bodies(path) == [{**base_body, **WAIT_BODY} if asked else base_body]
+
+
+@pytest.mark.parametrize(
+    ("extra", "read_timeout"),
+    [
+        pytest.param({}, DEFAULT_TIMEOUT, id="no timeout and no wait"),
+        pytest.param(
+            {"timeout_ms": 25000, "wait_after": "idle", "wait_after_timeout": 20000},
+            45.0 + EXECUTE_WITH_DIFF_TIMEOUT_SLACK,
+            id="the action's timeout plus the wait's",
+        ),
+        pytest.param(
+            {"timeout_ms": 25000, "wait_after": "network"},
+            35.0 + EXECUTE_WITH_DIFF_TIMEOUT_SLACK,
+            id="a bare waitAfter counts the app's 10 s default",
+        ),
+        pytest.param(
+            {"timeout_ms": 25000, "wait_after_timeout": 20000},
+            25.0 + EXECUTE_WITH_DIFF_TIMEOUT_SLACK,
+            id="a timeout with no waitAfter asks for no wait",
+        ),
+    ],
+)
+def test_a_component_actions_http_timeout_counts_its_wait(
+    monkeypatch: pytest.MonkeyPatch, extra: dict[str, Any], read_timeout: float
+) -> None:
+    runner = answering(monkeypatch, {FREEZE: ok(acted(FROZEN))})
+    result = call(
+        "sdk_component_action",
+        {"component_id": "scene:main", "action_id": "time.freeze", **extra},
+    )
+    assert result.isError is False
+    assert runner.read_timeouts == [read_timeout]
+
+
+@pytest.mark.parametrize(
+    ("extra", "read_timeout"),
+    [
+        pytest.param({}, DEFAULT_TIMEOUT, id="no wait"),
+        pytest.param(
+            {"wait_after": "idle", "wait_after_timeout": 29000},
+            29.0 + EXECUTE_WITH_DIFF_TIMEOUT_SLACK,
+            id="the wait's own timeout",
+        ),
+        pytest.param(
+            {"wait_after": "dom"},
+            DEFAULT_TIMEOUT,
+            id="a bare waitAfter's 10 s default stays under the default",
+        ),
+    ],
+)
+def test_an_element_actions_http_timeout_counts_its_wait(
+    monkeypatch: pytest.MonkeyPatch, extra: dict[str, Any], read_timeout: float
+) -> None:
+    runner = answering(monkeypatch, {CUBE_ACTION: ok(acted())})
+    result = call("sdk_element_action", {"element_id": CUBE, "action": "spin", **extra})
+    assert result.isError is False
+    assert runner.read_timeouts == [read_timeout]
+
+
+@pytest.mark.parametrize(
+    ("steps", "timeout"),
+    [
+        pytest.param(
+            [{**SLOW_ACTION, "waitAfter": "idle", "waitAfterTimeout": 5000}],
+            65.0 + EXECUTE_WITH_DIFF_TIMEOUT_SLACK,
+            id="a component step's wait",
+        ),
+        pytest.param(
+            [{**SLOW_ACTION, "waitAfter": "idle"}],
+            70.0 + EXECUTE_WITH_DIFF_TIMEOUT_SLACK,
+            id="a component step's bare waitAfter counts 10 s",
+        ),
+        pytest.param(
+            [
+                SLOW_ACTION,
+                {
+                    "type": "action",
+                    "id": CUBE,
+                    "request": {
+                        "action": "click",
+                        "waitAfter": ["network", "dom"],
+                        "waitAfterTimeout": 8000,
+                    },
+                },
+            ],
+            68.0 + EXECUTE_WITH_DIFF_TIMEOUT_SLACK,
+            id="an action step's wait inside its request",
+        ),
+        pytest.param(
+            [
+                SLOW_ACTION,
+                {
+                    "type": "action",
+                    "id": CUBE,
+                    "action": "click",
+                    "waitAfter": "idle",
+                    "waitAfterTimeout": 8000,
+                },
+            ],
+            68.0 + EXECUTE_WITH_DIFF_TIMEOUT_SLACK,
+            id="a flat action step's wait on the step itself",
+        ),
+        pytest.param(
+            [{**SLOW_ACTION, "waitAfterTimeout": 5000}],
+            PLANS_A_MINUTE,
+            id="a timeout with no waitAfter adds nothing",
+        ),
+    ],
+)
+def test_the_batch_timeout_counts_each_steps_wait(
+    monkeypatch: pytest.MonkeyPatch, steps: list[dict[str, Any]], timeout: float
+) -> None:
+    results = [step_result(i, step["type"], True) for i, step in enumerate(steps)]
+    runner = answering(monkeypatch, {BATCH: ok(batch_body(results, len(steps)))})
+    result = call("sdk_control_batch", {"steps": steps})
+    assert result.isError is False
+    assert runner.read_timeouts == [timeout]
+
+
+@pytest.mark.parametrize(
+    ("tool", "path", "arguments"),
+    [
+        pytest.param(
+            "sdk_component_action",
+            FREEZE,
+            {"component_id": "scene:main", "action_id": "time.freeze"},
+            id="component action",
+        ),
+        pytest.param(
+            "sdk_element_action",
+            CUBE_ACTION,
+            {"element_id": CUBE, "action": "spin"},
+            id="element action",
+        ),
+    ],
+)
+def test_the_reply_says_how_long_the_app_waited_or_that_it_is_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    path: str,
+    arguments: dict[str, Any],
+) -> None:
+    answering(monkeypatch, {path: ok(acted(idleWaitMs=320))})
+    waited = text(call(tool, {**arguments, "wait_after": "idle"}))
+    assert "Wait after the action: 320ms." in waited
+
+    # An app predating the wait on this door ignores waitAfter and answers at
+    # once, with no idleWaitMs: the reply must not read that as a settle.
+    answering(monkeypatch, {path: ok(acted())})
+    silent = text(call(tool, {**arguments, "wait_after": "idle"}))
+    assert "Wait after the action: UNKNOWN." in silent
+
+    answering(monkeypatch, {path: ok(acted(idleWaitMs=320))})
+    unasked = text(call(tool, arguments))
+    assert "Wait after the action" not in unasked
+
+
+@pytest.mark.parametrize("name", ["sdk_component_action", "sdk_element_action"])
+def test_the_action_tools_list_the_wait_arguments(name: str) -> None:
+    properties = listed_tools()[name].inputSchema["properties"]
+    for key in ("wait_after", "wait_after_timeout", "wait_after_min_stable"):
+        assert key in properties
+    assert properties["wait_after_timeout"]["maximum"] == 29000
+    assert properties["wait_after_min_stable"]["minimum"] == 0
+    shapes = properties["wait_after"]["anyOf"]
+    assert [shape["type"] for shape in shapes] == ["string", "array", "object"]
+
+
+def test_a_wait_past_the_apps_bound_is_refused_before_anything_is_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = answering(monkeypatch, {FREEZE: ok(acted(FROZEN))})
+    result = call(
+        "sdk_component_action",
+        {
+            "component_id": "scene:main",
+            "action_id": "time.freeze",
+            "wait_after": "idle",
+            "wait_after_timeout": 29001,
+        },
+    )
+    assert result.isError is True
+    assert runner.requests == []
+
+
+def test_the_batch_tool_names_the_wait_fields() -> None:
+    flat = flat_description("sdk_control_batch")
+    assert "waitAfter, waitAfterTimeout, waitAfterMinStable" in flat
+    assert "each step's wait after its action" in flat
+
+
+def test_the_tool_dispatcher_forwards_the_wait_and_sizes_the_call_for_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Entered where an MCP client enters: the server's ``call_tool``."""
+    runner = answering(monkeypatch, {FREEZE: ok(acted(FROZEN, idleWaitMs=410))})
+    is_error, reply = dispatch(
+        "sdk_component_action",
+        {
+            "component_id": "scene:main",
+            "action_id": "time.freeze",
+            "timeout_ms": 25000,
+            "wait_after": "idle",
+        },
+    )
+    assert is_error is False
+    assert runner.bodies(FREEZE) == [{"timeoutMs": 25000, "waitAfter": "idle"}]
+    assert runner.read_timeouts == [35.0 + EXECUTE_WITH_DIFF_TIMEOUT_SLACK]
+    assert "Wait after the action: 410ms." in reply

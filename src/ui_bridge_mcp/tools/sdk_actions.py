@@ -237,8 +237,33 @@ def _effect_verification_line(verification: Any) -> str | None:
     )
 
 
+def _idle_wait_line(wait_after: Any, data: Any) -> str | None:
+    """One line for the wait after an action, or None when none was asked for.
+
+    The app answers ``idleWaitMs`` when the wait ran to its end: it settled,
+    timed out or lost its target (ui-bridge ``control/wait-after.ts``). It says
+    how long the wait took, not why it ended, so the line says no more. A wait
+    that times out is not a failure, so the line sits beside the success. An
+    answer with no ``idleWaitMs`` does not say the app waited: an app predating
+    the wait on this door ignores ``waitAfter`` and answers at once, and the
+    runner's own-webview fallback carries the field as a param the action
+    never reads. Whether it waited is then UNKNOWN, never a settle.
+    """
+    if wait_after is None:
+        return None
+    waited = _duration(as_dict(data).get("idleWaitMs"))
+    if waited is None:
+        return (
+            "Wait after the action: UNKNOWN. The app reported no idleWaitMs, so "
+            "it may not have waited (an app on a ui-bridge release without "
+            "waitAfter on this door, or the runner's own-webview fallback, does "
+            "not run the wait)."
+        )
+    return f"Wait after the action: {waited}."
+
+
 def _component_action_result(
-    component_id: str, action_id: str, data: Any
+    component_id: str, action_id: str, data: Any, wait_after: Any = None
 ) -> ToolResult:
     """sdk_component_action's outcome, read from the action response's own ``success``.
 
@@ -266,6 +291,9 @@ def _component_action_result(
     verification = _effect_verification_line(response.get("effectVerification"))
     if verification is not None:
         reply += "\n" + verification
+    idle_wait = _idle_wait_line(wait_after, response)
+    if idle_wait is not None:
+        reply += "\n" + idle_wait
     return text(reply)
 
 
@@ -485,6 +513,70 @@ def _route_id_problem(argument: str, value: Any, *, in_path: bool = True) -> str
     return None
 
 
+# The wait after an action, as sdk_component_action and sdk_element_action take
+# it. The app reads it on both doors (ui-bridge ``control/wait-after.ts``):
+# ``waitAfter`` names what must go idle, and the two modifiers are read only
+# beside it. 29000 is the wire doors' bound (``MAX_ACTION_WAIT_TIMEOUT_MS``).
+# ``wait_after`` is an ``anyOf`` on purpose: the app takes four shapes (a signal
+# name or 'idle', a list of names, an indicator object), and a single type
+# would let a client send a shape the app refuses only after the call.
+WAIT_AFTER_PROPERTIES: dict[str, Any] = {
+    "wait_after": {
+        "anyOf": [
+            {"type": "string", "minLength": 1},
+            {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1},
+                "minItems": 1,
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "indicator": {"type": "string", "minLength": 1}
+                },
+                "required": ["indicator"],
+                "additionalProperties": False,
+            },
+        ],
+        "description": (
+            "Once the action has succeeded, wait until this is idle "
+            "before answering: 'idle' (every idle signal), one "
+            "signal name ('network', 'dom', ...), a list of signal "
+            "names, or {\"indicator\": \"<css selector>\"} (wait "
+            "for that element to go away). The answer then carries "
+            "idleWaitMs. A wait that runs out is not a failure: the "
+            "action succeeded. Omitted: no wait. An app on a "
+            "ui-bridge release without the wait on this door ignores "
+            "it and answers without waiting; the reply then says the "
+            "wait is UNKNOWN."
+        ),
+    },
+    "wait_after_timeout": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 29000,
+        "description": (
+            "The longest the wait after the action may run, in "
+            "milliseconds. Omitted: the app's default, 10000. At most "
+            "29000, the app's bound for one wait. Read only beside "
+            "wait_after. The action and the wait share the runner's "
+            "30 second budget for one call to an app: past it the call "
+            "fails with a timeout while the app may still be running "
+            "it, so its outcome is UNKNOWN, not failed."
+        ),
+    },
+    "wait_after_min_stable": {
+        "type": "number",
+        "minimum": 0,
+        "description": (
+            "How long idle must hold before the wait ends, in "
+            "milliseconds. Omitted: the app's default, 300. Read "
+            "only beside wait_after."
+        ),
+    },
+}
+
+
 TOOLS: tuple[types.Tool, ...] = (
     types.Tool(
         name="sdk_component_action",
@@ -551,6 +643,7 @@ command, use sdk_control_batch.""",
                         "failed."
                     ),
                 },
+                **WAIT_AFTER_PROPERTIES,
                 "app_id": {
                     "type": "string",
                     "minLength": 1,
@@ -594,6 +687,7 @@ Accepts refs like @e1 from agent_mode snapshots.""",
                         'The action\'s params, e.g. {"text": "hello"} for type'
                     ),
                 },
+                **WAIT_AFTER_PROPERTIES,
             },
             "required": ["element_id", "action"],
             "additionalProperties": False,
@@ -617,8 +711,9 @@ and whether any took effect, is UNKNOWN, so read the app's state before assuming
 either.
 
 A batch is ONE call to the app, and the runner gives up on any call to an app
-after 30 seconds. The waits, and the time each componentAction step is given
-(its timeoutMs), count toward it. A batch still running then fails with a
+after 30 seconds. The waits, the time each componentAction step is given
+(its timeoutMs), and each step's wait after its action (waitAfterTimeout,
+10 seconds when waitAfter is sent without one) count toward it. A batch still running then fails with a
 timeout error while the app may keep running its steps, so their outcome is
 UNKNOWN, not failed: keep a batch's planned time well under 30 seconds.
 
@@ -633,8 +728,10 @@ are not resolved inside steps.
 
 A componentAction step is sdk_component_action as one step. Beside componentId
 and actionId it takes that tool's request, all optional, under the app's own
-names: params, verifyEffect (not verify_effect), timeoutMs (not timeout_ms) and
-requestId. Its entry carries the action's own answer (result, effectVerification),
+names: params, verifyEffect (not verify_effect), timeoutMs (not
+timeout_ms), waitAfter, waitAfterTimeout, waitAfterMinStable (not
+wait_after, ...) and requestId. An action step takes the same three wait
+fields inside its request. Its entry carries the action's own answer (result, effectVerification),
 and an action the app refuses fails the batch exactly as a failed action step
 does. A step runs in the tab its batch was sent to, so a componentAction step
 that carries tabId or targetTabId as a key of its own, with any value, is
@@ -734,6 +831,30 @@ time with sdk_component_action instead.""",
                                     "up on the whole call after 30 seconds)"
                                 ),
                             },
+                            "waitAfter": {
+                                "description": (
+                                    "componentAction step: wait until this is "
+                                    "idle after the action, as "
+                                    "sdk_component_action's wait_after reads it "
+                                    "(an action step puts it in its request)"
+                                ),
+                            },
+                            "waitAfterTimeout": {
+                                "type": "number",
+                                "description": (
+                                    "componentAction step: the longest the wait "
+                                    "after the action may run, in milliseconds "
+                                    "(10000 when omitted beside waitAfter; it "
+                                    "counts toward the runner's 30 seconds)"
+                                ),
+                            },
+                            "waitAfterMinStable": {
+                                "type": "number",
+                                "description": (
+                                    "componentAction step: how long idle must "
+                                    "hold, in milliseconds (300 when omitted)"
+                                ),
+                            },
                             "requestId": {
                                 "type": "string",
                                 "description": (
@@ -784,11 +905,16 @@ async def _sdk_component_action(
         arguments.get("params"),
         verify_effect=arguments.get("verify_effect"),
         timeout_ms=arguments.get("timeout_ms"),
+        wait_after=arguments.get("wait_after"),
+        wait_after_timeout=arguments.get("wait_after_timeout"),
+        wait_after_min_stable=arguments.get("wait_after_min_stable"),
         app_id=app_id,
     )
     if not response.success:
         return error_result(response)
-    return _component_action_result(component_id, action_id, response.data)
+    return _component_action_result(
+        component_id, action_id, response.data, arguments.get("wait_after")
+    )
 
 
 async def _sdk_element_action(
@@ -805,12 +931,20 @@ async def _sdk_element_action(
         return tool_error(problem)
     action = arguments["action"]
     response = await ui_client.sdk_element_action(
-        element_id, action, arguments.get("params")
+        element_id,
+        action,
+        arguments.get("params"),
+        wait_after=arguments.get("wait_after"),
+        wait_after_timeout=arguments.get("wait_after_timeout"),
+        wait_after_min_stable=arguments.get("wait_after_min_stable"),
     )
     if not response.success:
         return error_result(response)
     msg = f"Executed action '{action}' on element: {element_id}"
     msg += _result_block(as_dict(response.data).get("result"))
+    idle_wait = _idle_wait_line(arguments.get("wait_after"), response.data)
+    if idle_wait is not None:
+        msg += "\n" + idle_wait
     msg += format_action_error_info(response.data, bounded=True)
     return [types.TextContent(type="text", text=msg)]
 
