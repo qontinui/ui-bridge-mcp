@@ -3023,9 +3023,9 @@ def test_the_reply_says_how_long_the_app_waited_or_that_it_is_unknown(
     path: str,
     arguments: dict[str, Any],
 ) -> None:
-    answering(monkeypatch, {path: ok(acted(idleWaitMs=320))})
+    answering(monkeypatch, {path: ok(acted(idleWaitMs=320, idleWaitOutcome="settled"))})
     waited = text(call(tool, {**arguments, "wait_after": "idle"}))
-    assert "Wait after the action: 320ms." in waited
+    assert waited.split("\n")[-1] == "Wait after the action: 320ms, outcome: settled."
 
     # An app predating the wait on this door ignores waitAfter and answers at
     # once, with no idleWaitMs: the reply must not read that as a settle.
@@ -3076,7 +3076,8 @@ def test_the_tool_dispatcher_forwards_the_wait_and_sizes_the_call_for_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Entered where an MCP client enters: the server's ``call_tool``."""
-    runner = answering(monkeypatch, {FREEZE: ok(acted(FROZEN, idleWaitMs=410))})
+    answer = acted(FROZEN, idleWaitMs=410, idleWaitOutcome="timed_out")
+    runner = answering(monkeypatch, {FREEZE: ok(answer)})
     is_error, reply = dispatch(
         "sdk_component_action",
         {
@@ -3089,4 +3090,266 @@ def test_the_tool_dispatcher_forwards_the_wait_and_sizes_the_call_for_it(
     assert is_error is False
     assert runner.bodies(FREEZE) == [{"timeoutMs": 25000, "waitAfter": "idle"}]
     assert runner.read_timeouts == [35.0 + EXECUTE_WITH_DIFF_TIMEOUT_SLACK]
-    assert "Wait after the action: 410ms." in reply
+    assert "Wait after the action: 410ms, outcome: timed_out." in reply
+
+
+# =============================================================================
+# How the wait after an action ended
+# =============================================================================
+
+ACTION_CALLS = [
+    pytest.param(
+        "sdk_component_action",
+        FREEZE,
+        {"component_id": "scene:main", "action_id": "time.freeze"},
+        id="component action",
+    ),
+    pytest.param(
+        "sdk_element_action",
+        CUBE_ACTION,
+        {"element_id": CUBE, "action": "spin"},
+        id="element action",
+    ),
+]
+# ``IdleWaitOutcome`` in ui-bridge ``control/types.ts``.
+OUTCOMES = [
+    "settled",
+    "timed_out",
+    "target_gone",
+    "detector_disposed",
+    "budget_exhausted",
+]
+UNSAID = (
+    "outcome UNKNOWN (the app did not say how the wait ended; ui-bridge releases "
+    "before 0.89.0 do not)."
+)
+NOT_AN_OUTCOME = [
+    pytest.param(ABSENT, id="absent"),
+    pytest.param(None, id="null"),
+    pytest.param("", id="empty"),
+    pytest.param(" \n", id="blank"),
+    pytest.param(3, id="a number"),
+    pytest.param({"kind": "settled"}, id="an object"),
+]
+
+
+def wait_lines(answer: str) -> list[str]:
+    """The reply's lines that report a wait."""
+    return [
+        line
+        for line in answer.splitlines()
+        if line.lstrip().startswith("Wait after the action")
+    ]
+
+
+@pytest.mark.parametrize("outcome", OUTCOMES)
+@pytest.mark.parametrize(("tool", "path", "arguments"), ACTION_CALLS)
+def test_the_reply_names_how_the_wait_ended(
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    path: str,
+    arguments: dict[str, Any],
+    outcome: str,
+) -> None:
+    # A wait whose budget was already spent answers a duration of 0.
+    waited = 0 if outcome == "budget_exhausted" else 320
+    body = acted(FROZEN, idleWaitMs=waited, idleWaitOutcome=outcome)
+    answering(monkeypatch, {path: ok(body)})
+    result = call(tool, {**arguments, "wait_after": "idle"})
+    # The action succeeded, however the wait after it ended.
+    assert result.isError is False
+    answer = text(result)
+    assert wait_lines(answer) == [
+        f"Wait after the action: {waited}ms, outcome: {outcome}."
+    ]
+    assert '"frozen": true' in answer
+
+
+@pytest.mark.parametrize("outcome", NOT_AN_OUTCOME)
+@pytest.mark.parametrize(("tool", "path", "arguments"), ACTION_CALLS)
+def test_a_wait_the_app_did_not_name_the_end_of_is_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    path: str,
+    arguments: dict[str, Any],
+    outcome: Any,
+) -> None:
+    body = acted(idleWaitMs=320)
+    set_or_drop(body, "idleWaitOutcome", outcome)
+    answering(monkeypatch, {path: ok(body)})
+    result = call(tool, {**arguments, "wait_after": "idle"})
+    assert result.isError is False
+    assert wait_lines(text(result)) == [f"Wait after the action: 320ms, {UNSAID}"]
+
+
+def test_an_outcome_word_not_known_here_is_shown_as_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    body = acted(idleWaitMs=5, idleWaitOutcome="page_hidden")
+    answering(monkeypatch, {FREEZE: ok(body)})
+    result = call(
+        "sdk_component_action",
+        {
+            "component_id": "scene:main",
+            "action_id": "time.freeze",
+            "wait_after": "idle",
+        },
+    )
+    assert wait_lines(text(result)) == [
+        "Wait after the action: 5ms, outcome: page_hidden."
+    ]
+
+
+@pytest.mark.parametrize("hostile", HOSTILE)
+@pytest.mark.parametrize(("tool", "path", "arguments"), ACTION_CALLS)
+def test_an_apps_wait_outcome_is_one_bounded_line(
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    path: str,
+    arguments: dict[str, Any],
+    hostile: str,
+) -> None:
+    body = acted(FROZEN, idleWaitMs=5, idleWaitOutcome=hostile)
+    answering(monkeypatch, {path: ok(body)})
+    answer = text(call(tool, {**arguments, "wait_after": "idle"}))
+    lines = answer.split("\n")
+    assert answer.splitlines() == lines
+    assert lines[-1] == f"Wait after the action: 5ms, outcome: {one_line(hostile, 40)}."
+    assert "z" * 40 not in answer
+
+
+WAITING_STEPS = [
+    pytest.param(
+        component_step("go", "time.freeze", waitAfter="idle"),
+        id="a componentAction step",
+    ),
+    pytest.param(
+        {
+            "type": "action",
+            "id": CUBE,
+            "request": {"action": "spin", "waitAfter": ["network", "dom"]},
+        },
+        id="an action step's request",
+    ),
+    pytest.param(
+        {"type": "action", "id": CUBE, "action": "spin", "waitAfter": "idle"},
+        id="a flat action step",
+    ),
+]
+
+
+@pytest.mark.parametrize("step", WAITING_STEPS)
+def test_a_batch_step_reports_its_result_and_its_wait(
+    monkeypatch: pytest.MonkeyPatch, step: dict[str, Any]
+) -> None:
+    data = acted(FROZEN, idleWaitMs=900, idleWaitOutcome="budget_exhausted")
+    results = [step_result(0, step["type"], True, data)]
+    answering(monkeypatch, {BATCH: ok(batch_body(results, 1))})
+    result = call("sdk_control_batch", {"steps": [step]})
+    assert result.isError is False
+    assert text(result).split("\n")[2:] == [
+        '      {"frozen":true,"frame":0,"worldTick":0}',
+        "      Wait after the action: 900ms, outcome: budget_exhausted.",
+    ]
+
+
+@pytest.mark.parametrize("step", WAITING_STEPS)
+def test_a_batch_step_whose_app_ignored_the_wait_reads_unknown(
+    monkeypatch: pytest.MonkeyPatch, step: dict[str, Any]
+) -> None:
+    results = [step_result(0, step["type"], True, acted(FROZEN))]
+    answering(monkeypatch, {BATCH: ok(batch_body(results, 1))})
+    lines = wait_lines(text(call("sdk_control_batch", {"steps": [step]})))
+    assert len(lines) == 1
+    assert lines[0].startswith("      Wait after the action: UNKNOWN.")
+
+
+def test_only_a_batch_step_that_waited_or_asked_to_gets_a_wait_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The entry's own ``index`` names the step sent, not its place in the list."""
+    asked = component_step("asked", "time.freeze", waitAfter="idle")
+    steps = [component_step("silent", "time.freeze"), {"type": "snapshot"}, asked]
+    results = [
+        step_result(2, "componentAction", True, acted(FROZEN)),
+        step_result(0, "componentAction", True, acted(FROZEN)),
+        step_result(1, "snapshot", True, {"scenes": []}),
+    ]
+    answering(monkeypatch, {BATCH: ok(batch_body(results, 3))})
+    is_error, reply = dispatch("sdk_control_batch", {"steps": steps})
+    assert is_error is False
+    lines = reply.split("\n")
+    assert [i for i, line in enumerate(lines) if "Wait after" in line] == [3]
+    assert lines[1].startswith("  [2]")
+
+
+def test_a_failed_batch_reports_the_waits_of_the_steps_that_ran(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed step's action started no wait, so it gets no wait line."""
+    steps = [
+        component_step("first", "time.freeze", waitAfter="idle"),
+        component_step("second", "camera.set", waitAfter="idle"),
+    ]
+    waited = acted(FROZEN, idleWaitMs=70, idleWaitOutcome="target_gone")
+    results = [
+        step_result(0, "componentAction", True, waited),
+        step_result(
+            1, "componentAction", False, refused("invalid_params", "no target")
+        ),
+    ]
+    body = batch_body(results, 2, error="step 1 failed", code="invalid_params")
+    answering(monkeypatch, {BATCH: ok(body)})
+    result = call("sdk_control_batch", {"steps": steps})
+    assert result.isError is True
+    assert wait_lines(text(result)) == [
+        "      Wait after the action: 70ms, outcome: target_gone."
+    ]
+
+
+@pytest.mark.parametrize(
+    "index",
+    [
+        pytest.param(ABSENT, id="absent"),
+        pytest.param(1, id="past the end"),
+        pytest.param(-1, id="negative"),
+        pytest.param(False, id="a bool"),
+        pytest.param("0", id="a string"),
+    ],
+)
+def test_a_step_entry_that_names_no_sent_step_reports_only_the_wait_it_carries(
+    monkeypatch: pytest.MonkeyPatch, index: Any
+) -> None:
+    steps = [component_step("go", "time.freeze", waitAfter="idle")]
+    entry = step_result(0, "componentAction", True, acted(FROZEN))
+    set_or_drop(entry, "index", index)
+    answering(monkeypatch, {BATCH: ok(batch_body([entry], 1))})
+    assert wait_lines(text(call("sdk_control_batch", {"steps": steps}))) == []
+
+    entry["data"] = acted(FROZEN, idleWaitMs=5, idleWaitOutcome="settled")
+    answering(monkeypatch, {BATCH: ok(batch_body([entry], 1))})
+    assert wait_lines(text(call("sdk_control_batch", {"steps": steps}))) == [
+        "      Wait after the action: 5ms, outcome: settled."
+    ]
+
+
+def test_a_batch_step_with_no_result_prints_its_wait_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = acted(idleWaitMs=5, idleWaitOutcome="settled")
+    steps = [component_step("go", "time.freeze", waitAfter="idle")]
+    results = [step_result(0, "componentAction", True, data)]
+    answering(monkeypatch, {BATCH: ok(batch_body(results, 1))})
+    answer = text(call("sdk_control_batch", {"steps": steps}))
+    assert answer.split("\n")[2:] == [
+        "      Wait after the action: 5ms, outcome: settled."
+    ]
+
+
+def test_the_wait_description_defines_every_outcome() -> None:
+    for name in ("sdk_component_action", "sdk_element_action"):
+        wait_after = listed_tools()[name].inputSchema["properties"]["wait_after"]
+        assert "idleWaitOutcome" in wait_after["description"]
+        for outcome in OUTCOMES:
+            assert f"'{outcome}' (" in wait_after["description"]
+    assert "reports its wait on its entry" in flat_description("sdk_control_batch")

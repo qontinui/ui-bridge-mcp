@@ -16,7 +16,13 @@ from mcp import types
 
 from .. import runtime
 from ..agent_view import format_action_error_info
-from ..client import FIELD_LIMIT, UIBridgeClient, UIBridgeResponse, _finite_ms
+from ..client import (
+    FIELD_LIMIT,
+    UIBridgeClient,
+    UIBridgeResponse,
+    _finite_ms,
+    _step_wait_source,
+)
 from ..render import _CUT_ESCAPE, SHORT_FIELD_LIMIT, _shown, _visible
 from ..results import (
     ToolResult,
@@ -66,8 +72,8 @@ RESULT_LIMIT = 4000
 # older and print an app's ``error`` as it came.
 STEP_LABEL_LIMIT = 80
 # What a step's answer carries besides what the step did: its verdict, error,
-# code and timing are on the step's own line, and its effect verification (when
-# one was asked for) is a line of its own.
+# code and timing are on the step's own line, and its effect verification and its
+# wait (when one was asked for) are lines of their own.
 _STEP_BOOKKEEPING = frozenset(
     {
         "success",
@@ -77,6 +83,8 @@ _STEP_BOOKKEEPING = frozenset(
         "timestamp",
         "requestId",
         "effectVerification",
+        "idleWaitMs",
+        "idleWaitOutcome",
     }
 )
 
@@ -237,27 +245,36 @@ def _effect_verification_line(verification: Any) -> str | None:
     )
 
 
-def _idle_wait_line(wait_after: Any, data: Any) -> str | None:
-    """One line for the wait after an action, or None when none was asked for.
+def _idle_wait_line(data: Any) -> str:
+    """One line for the wait after an action: how long it took and how it ended.
 
-    The app answers ``idleWaitMs`` when the wait ran to its end: it settled,
-    timed out or lost its target (ui-bridge ``control/wait-after.ts``). It says
-    how long the wait took, not why it ended, so the line says no more. A wait
-    that times out is not a failure, so the line sits beside the success. An
-    answer with no ``idleWaitMs`` does not say the app waited: an app predating
-    the wait on this door ignores ``waitAfter`` and answers at once. Whether it
-    waited is then UNKNOWN, never a settle.
+    An app that waited answers ``idleWaitMs``, and from ui-bridge 0.89.0
+    ``idleWaitOutcome`` beside it (``IdleWaitOutcome`` in ui-bridge
+    ``control/types.ts``; the ``wait_after`` description defines its words). The
+    outcome is quoted as the app sent it, bounded, whether or not the word is
+    known here. One that is absent, empty or not a string is UNKNOWN and is
+    never inferred from the duration. No outcome is a failure: the action had
+    succeeded before the wait began, so the line sits beside the success.
+
+    An answer with no ``idleWaitMs`` does not say the app waited: an app
+    predating the wait on this door ignores ``waitAfter`` and answers at once.
+    Whether it waited is then UNKNOWN, never a settle.
     """
-    if wait_after is None:
-        return None
-    waited = _duration(as_dict(data).get("idleWaitMs"))
+    answer = as_dict(data)
+    waited = _duration(answer.get("idleWaitMs"))
     if waited is None:
         return (
             "Wait after the action: UNKNOWN. The app reported no idleWaitMs, so "
             "it may not have waited (an app on a ui-bridge release without "
             "waitAfter on this door ignores it)."
         )
-    return f"Wait after the action: {waited}."
+    outcome = answer.get("idleWaitOutcome")
+    if not isinstance(outcome, str) or not outcome.strip():
+        return (
+            f"Wait after the action: {waited}, outcome UNKNOWN (the app did not "
+            "say how the wait ended; ui-bridge releases before 0.89.0 do not)."
+        )
+    return f"Wait after the action: {waited}, outcome: {_shown(outcome)}."
 
 
 def _component_action_result(
@@ -289,9 +306,8 @@ def _component_action_result(
     verification = _effect_verification_line(response.get("effectVerification"))
     if verification is not None:
         reply += "\n" + verification
-    idle_wait = _idle_wait_line(wait_after, response)
-    if idle_wait is not None:
-        reply += "\n" + idle_wait
+    if wait_after is not None:
+        reply += "\n" + _idle_wait_line(response)
     return text(reply)
 
 
@@ -319,11 +335,36 @@ def _step_reason(step: dict[str, Any]) -> str:
     return f"{tag}{message}".strip()
 
 
-def _batch_step_lines(entry: Any) -> list[str]:
+def _step_waited(step: dict[str, Any], sent: list[Any]) -> bool:
+    """Whether a batch step's entry gets a line for the wait after its action.
+
+    It does when the app answered either wait field, and when the step succeeded
+    and asked for a wait, so an app that ignored the request reads UNKNOWN. A
+    failed step's action started no wait. The step that was sent is the one the
+    entry's ``index`` names; an ``index`` that names none leaves only the
+    answer's own fields to go by.
+    """
+    data = as_dict(step.get("data"))
+    if data.get("idleWaitMs") is not None or data.get("idleWaitOutcome") is not None:
+        return True
+    index = step.get("index")
+    if (
+        step.get("success") is not True
+        or not isinstance(index, int)
+        or isinstance(index, bool)
+        or not 0 <= index < len(sent)
+    ):
+        return False
+    return _step_wait_source(sent[index]).get("waitAfter") is not None
+
+
+def _batch_step_lines(entry: Any, sent: list[Any]) -> list[str]:
     """One batch step's line, and the answer it quotes.
 
     The line is built from the app's own scalars, every one bounded and kept to
     one line (``_shown``), so a step is one line however its label reads.
+    ``sent`` is the steps the request carried, which say whether this one asked
+    for a wait.
     """
     step = as_dict(entry)
     verdict = step.get("success")
@@ -356,16 +397,18 @@ def _batch_step_lines(entry: Any) -> list[str]:
     verification = _effect_verification_line(as_dict(data).get("effectVerification"))
     if verification is not None:
         lines.append(f"      {verification}")
+    if _step_waited(step, sent):
+        lines.append(f"      {_idle_wait_line(data)}")
     return lines
 
 
-def _batch_report(batch: dict[str, Any], sent: int) -> str:
+def _batch_report(batch: dict[str, Any], sent: list[Any]) -> str:
     """A batch's verdict line, then one entry per step that ran, in order.
 
-    At most ``sent + 1`` entries are rendered, ``sent`` being the number of steps
-    the request carried: an app answers one entry per step that ran, so more
-    than that is the app's own excess, and the one extra shows that it is there.
-    The rest is one line saying how many were not shown.
+    At most one entry more than ``sent``, the steps the request carried, is
+    rendered: an app answers one entry per step that ran, so more than that is
+    the app's own excess, and the one extra shows that it is there. The rest is
+    one line saying how many were not shown.
 
     Reads ui-bridge ``control/control-batch.ts`` ControlBatchResponse:
     ``results`` holds the steps that ran, and a step after a failure under
@@ -389,10 +432,11 @@ def _batch_report(batch: dict[str, Any], sent: int) -> str:
         f"{_milliseconds(batch.get('durationMs'))}."
     ]
     entries = as_list(batch.get("results"))
-    for entry in entries[: sent + 1]:
-        lines.extend(_batch_step_lines(entry))
-    if len(entries) > sent + 1:
-        lines.append(f"  [{len(entries) - sent - 1} more entries not shown]")
+    shown = len(sent) + 1
+    for entry in entries[:shown]:
+        lines.extend(_batch_step_lines(entry, sent))
+    if len(entries) > shown:
+        lines.append(f"  [{len(entries) - shown} more entries not shown]")
     skipped = batch.get("skippedCount")
     if is_number(skipped) and skipped > 0:
         lines.append(
@@ -402,7 +446,7 @@ def _batch_report(batch: dict[str, Any], sent: int) -> str:
     return "\n".join(lines)
 
 
-def _batch_result(data: Any, sent: int) -> ToolResult:
+def _batch_result(data: Any, sent: list[Any]) -> ToolResult:
     """sdk_control_batch's answer, read from the batch's own ``success``.
 
     A failed batch arrives as a failed request (``_batch_failure_text`` reports
@@ -453,7 +497,7 @@ def _failure_headline(response: UIBridgeResponse) -> str:
     return f"[{' '.join(tags)}] {message}" if tags else message
 
 
-def _batch_failure_text(response: UIBridgeResponse, sent: int) -> str:
+def _batch_failure_text(response: UIBridgeResponse, sent: list[Any]) -> str:
     """Why a batch call failed: the request's error, then the steps when it has them.
 
     A batch that ran and failed answers its whole body (the steps that ran
@@ -542,11 +586,18 @@ WAIT_AFTER_PROPERTIES: dict[str, Any] = {
             "signal name ('network', 'dom', ...), a list of signal "
             "names, or {\"indicator\": \"<css selector>\"} (wait "
             "for that element to go away). The answer then carries "
-            "idleWaitMs. A wait that runs out is not a failure: the "
-            "action succeeded. Omitted: no wait. An app on a "
-            "ui-bridge release without the wait on this door ignores "
-            "it and answers without waiting; the reply then says the "
-            "wait is UNKNOWN."
+            "idleWaitMs, how long it waited, and idleWaitOutcome, how "
+            "the wait ended: 'settled' (it went idle), 'timed_out' "
+            "(wait_after_timeout ran out), 'target_gone' (the one "
+            "signal waited on went away), 'detector_disposed' (the "
+            "app's idle detector was destroyed during the wait) or "
+            "'budget_exhausted' (the call's time budget cut the wait "
+            "short). None of them is a failure: the action succeeded. "
+            "Omitted: no wait. An app on a ui-bridge release before "
+            "0.89.0 does not say how the wait ended, and the reply "
+            "says the outcome is UNKNOWN; one without the wait on this "
+            "door ignores it and answers without waiting, and the "
+            "reply says the wait is UNKNOWN."
         ),
     },
     "wait_after_timeout": {
@@ -730,7 +781,9 @@ and actionId it takes that tool's request, all optional, under the app's own
 names: params, verifyEffect (not verify_effect), timeoutMs (not
 timeout_ms), waitAfter, waitAfterTimeout, waitAfterMinStable (not
 wait_after, ...) and requestId. An action step takes the same three wait
-fields inside its request. Its entry carries the action's own answer
+fields inside its request. A step sent with waitAfter reports its wait on its
+entry: how long it took and how it ended (sdk_component_action's wait_after
+defines the outcomes). Its entry carries the action's own answer
 (result, effectVerification), and an action the app refuses fails the batch
 exactly as a failed action step does. A step runs in the tab its batch was sent to, so a componentAction step
 that carries tabId or targetTabId as a key of its own, with any value, is
@@ -941,9 +994,8 @@ async def _sdk_element_action(
         return error_result(response)
     msg = f"Executed action '{action}' on element: {element_id}"
     msg += _result_block(as_dict(response.data).get("result"))
-    idle_wait = _idle_wait_line(arguments.get("wait_after"), response.data)
-    if idle_wait is not None:
-        msg += "\n" + idle_wait
+    if arguments.get("wait_after") is not None:
+        msg += "\n" + _idle_wait_line(response.data)
     msg += format_action_error_info(response.data, bounded=True)
     return [types.TextContent(type="text", text=msg)]
 
@@ -951,10 +1003,8 @@ async def _sdk_element_action(
 async def _sdk_control_batch(
     ui_client: UIBridgeClient, name: str, arguments: dict[str, Any]
 ) -> ToolResult:
-    sent = len(arguments["steps"])
-    response = await ui_client.sdk_control_batch(
-        arguments["steps"], arguments.get("stop_on_error")
-    )
+    sent = arguments["steps"]
+    response = await ui_client.sdk_control_batch(sent, arguments.get("stop_on_error"))
     if not response.success:
         return tool_error(_batch_failure_text(response, sent))
     return _batch_result(response.data, sent)

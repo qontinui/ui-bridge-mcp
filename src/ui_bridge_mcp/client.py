@@ -301,6 +301,24 @@ def _component_action_timeout(
     return max(DEFAULT_TIMEOUT, planned_ms / 1000 + EXECUTE_WITH_DIFF_TIMEOUT_SLACK)
 
 
+def _step_wait_source(step: Any) -> dict[str, Any]:
+    """The object a batch step's wait fields are read from; empty when it has none.
+
+    A ``componentAction`` step carries them itself. An ``action`` step carries
+    them in its ``request``, or on the step in the flat spelling the app also
+    reads (ui-bridge ``control-batch.ts``, ``readStep``). No other step waits
+    after an action.
+    """
+    if not isinstance(step, dict):
+        return {}
+    if step.get("type") == "componentAction":
+        return step
+    if step.get("type") == "action":
+        request = step.get("request")
+        return request if isinstance(request, dict) else step
+    return {}
+
+
 def _control_batch_timeout(steps: list[dict[str, Any]]) -> float:
     """An HTTP timeout sized by the time a batch plans to spend.
 
@@ -340,17 +358,10 @@ def _control_batch_timeout(steps: list[dict[str, Any]]) -> float:
             planned_ms += _finite_ms(step.get("ms")) or 0.0
         elif step.get("type") == "componentAction":
             planned_ms += _finite_ms(step.get("timeoutMs")) or 0.0
-            planned_ms += _wait_after_ms(
-                step.get("waitAfter"), step.get("waitAfterTimeout")
-            )
-        elif step.get("type") == "action":
-            # The request object, or the step itself in the flat spelling the
-            # app also reads (ui-bridge ``control-batch.ts``, ``readStep``).
-            request = step.get("request")
-            source = request if isinstance(request, dict) else step
-            planned_ms += _wait_after_ms(
-                source.get("waitAfter"), source.get("waitAfterTimeout")
-            )
+        source = _step_wait_source(step)
+        planned_ms += _wait_after_ms(
+            source.get("waitAfter"), source.get("waitAfterTimeout")
+        )
     return max(DEFAULT_TIMEOUT, planned_ms / 1000 + EXECUTE_WITH_DIFF_TIMEOUT_SLACK)
 
 
@@ -1545,7 +1556,8 @@ class UIBridgeClient:
             params: Optional params (e.g., {"text": "hello"} for type).
             wait_after: Once the action has succeeded, wait until this is
                 idle before answering, as ``sdk_component_action`` reads it;
-                the answer then carries ``idleWaitMs``. ``None`` sends nothing.
+                the answer then carries ``idleWaitMs`` and
+                ``idleWaitOutcome``. ``None`` sends nothing.
             wait_after_timeout: The longest the wait may run, in milliseconds.
             wait_after_min_stable: How long idle must hold, in milliseconds.
 
@@ -1870,7 +1882,9 @@ class UIBridgeClient:
                 idle before answering: ``"idle"`` (every idle signal), one
                 signal name (``"network"``, ``"dom"``, ...), a list of signal
                 names, or ``{"indicator": "<css selector>"}`` (wait for that
-                element to go away). The answer then carries ``idleWaitMs``.
+                element to go away). The answer then carries ``idleWaitMs``
+                and, from ui-bridge 0.89.0, ``idleWaitOutcome``: how the wait
+                ended.
                 ``None`` sends nothing, and the app answers without waiting.
                 Only an app on a ui-bridge release carrying the component
                 ``waitAfter`` (plan 2026-12-13-game-bridge-followups-residue,
