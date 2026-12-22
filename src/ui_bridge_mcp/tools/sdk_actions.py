@@ -59,8 +59,9 @@ BATCH_STEP_DATA_LIMIT = 1000
 # caller asked for, where a batch quotes a handful of them side by side.
 RESULT_LIMIT = 4000
 # How much of an app-supplied scalar a report shows. A step's label, type, index,
-# code and error, an effect verification's outcome, cause and coverage, a count
-# and a duration all arrive from the app, so each is bounded and set on ONE line:
+# code and error, an effect verification's outcome, cause and coverage, a wait's
+# outcome, a count and a duration all arrive from the app, so each is bounded and
+# set on ONE line:
 # a report's lines are its steps, and a value carrying a newline must not be able
 # to write a line of its own into it.
 #
@@ -258,23 +259,34 @@ def _idle_wait_line(data: Any) -> str:
 
     An answer with no ``idleWaitMs`` does not say the app waited: an app
     predating the wait on this door ignores ``waitAfter`` and answers at once.
-    Whether it waited is then UNKNOWN, never a settle.
+    Whether it waited is then UNKNOWN, never a settle. The app sends both fields
+    or neither, so an outcome beside no usable duration is still quoted, and a
+    duration that is no measurement is not called missing.
     """
     answer = as_dict(data)
-    waited = _duration(answer.get("idleWaitMs"))
+    sent = answer.get("idleWaitMs")
+    waited = _duration(sent)
+    outcome = answer.get("idleWaitOutcome")
+    named = _shown(outcome) if isinstance(outcome, str) and outcome.strip() else None
     if waited is None:
+        if named is not None:
+            return f"Wait after the action: duration UNKNOWN, outcome: {named}."
+        if sent is not None:
+            return (
+                "Wait after the action: UNKNOWN. The idleWaitMs the app sent is "
+                "not a duration, and it did not say how the wait ended."
+            )
         return (
             "Wait after the action: UNKNOWN. The app reported no idleWaitMs, so "
             "it may not have waited (an app on a ui-bridge release without "
             "waitAfter on this door ignores it)."
         )
-    outcome = answer.get("idleWaitOutcome")
-    if not isinstance(outcome, str) or not outcome.strip():
+    if named is None:
         return (
             f"Wait after the action: {waited}, outcome UNKNOWN (the app did not "
             "say how the wait ended; ui-bridge releases before 0.89.0 do not)."
         )
-    return f"Wait after the action: {waited}, outcome: {_shown(outcome)}."
+    return f"Wait after the action: {waited}, outcome: {named}."
 
 
 def _component_action_result(
@@ -781,9 +793,9 @@ and actionId it takes that tool's request, all optional, under the app's own
 names: params, verifyEffect (not verify_effect), timeoutMs (not
 timeout_ms), waitAfter, waitAfterTimeout, waitAfterMinStable (not
 wait_after, ...) and requestId. An action step takes the same three wait
-fields inside its request. A step sent with waitAfter reports its wait on its
-entry: how long it took and how it ended (sdk_component_action's wait_after
-defines the outcomes). Its entry carries the action's own answer
+fields inside its request. A step sent with waitAfter that succeeds
+reports its wait on its entry: how long it took and how it ended
+(sdk_component_action's wait_after defines the outcomes). Its entry carries the action's own answer
 (result, effectVerification), and an action the app refuses fails the batch
 exactly as a failed action step does. A step runs in the tab its batch was sent to, so a componentAction step
 that carries tabId or targetTabId as a key of its own, with any value, is

@@ -1556,8 +1556,8 @@ class UIBridgeClient:
             params: Optional params (e.g., {"text": "hello"} for type).
             wait_after: Once the action has succeeded, wait until this is
                 idle before answering, as ``sdk_component_action`` reads it;
-                the answer then carries ``idleWaitMs`` and
-                ``idleWaitOutcome``. ``None`` sends nothing.
+                the answer then carries ``idleWaitMs`` and, from ui-bridge
+                0.89.0, ``idleWaitOutcome``. ``None`` sends nothing.
             wait_after_timeout: The longest the wait may run, in milliseconds.
             wait_after_min_stable: How long idle must hold, in milliseconds.
 

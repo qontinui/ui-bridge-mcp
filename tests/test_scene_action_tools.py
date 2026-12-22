@@ -3182,6 +3182,41 @@ def test_a_wait_the_app_did_not_name_the_end_of_is_unknown(
     assert wait_lines(text(result)) == [f"Wait after the action: 320ms, {UNSAID}"]
 
 
+@pytest.mark.parametrize("sent", [ABSENT, "320", -1])
+@pytest.mark.parametrize(("tool", "path", "arguments"), ACTION_CALLS)
+def test_an_outcome_beside_no_usable_duration_is_still_quoted(
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    path: str,
+    arguments: dict[str, Any],
+    sent: Any,
+) -> None:
+    body = acted(idleWaitOutcome="timed_out")
+    set_or_drop(body, "idleWaitMs", sent)
+    answering(monkeypatch, {path: ok(body)})
+    assert wait_lines(text(call(tool, {**arguments, "wait_after": "idle"}))) == [
+        "Wait after the action: duration UNKNOWN, outcome: timed_out."
+    ]
+
+
+def test_a_duration_that_is_no_measurement_is_not_called_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answering(monkeypatch, {FREEZE: ok(acted(idleWaitMs="320"))})
+    result = call(
+        "sdk_component_action",
+        {
+            "component_id": "scene:main",
+            "action_id": "time.freeze",
+            "wait_after": "idle",
+        },
+    )
+    assert wait_lines(text(result)) == [
+        "Wait after the action: UNKNOWN. The idleWaitMs the app sent is not a "
+        "duration, and it did not say how the wait ended."
+    ]
+
+
 def test_an_outcome_word_not_known_here_is_shown_as_sent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3331,6 +3366,29 @@ def test_a_step_entry_that_names_no_sent_step_reports_only_the_wait_it_carries(
     assert wait_lines(text(call("sdk_control_batch", {"steps": steps}))) == [
         "      Wait after the action: 5ms, outcome: settled."
     ]
+
+
+def test_a_batch_step_that_answers_only_an_outcome_reports_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The step did not ask for a wait: the app's own field is what shows one."""
+    data = acted(FROZEN, idleWaitOutcome="timed_out")
+    results = [step_result(0, "componentAction", True, data)]
+    answering(monkeypatch, {BATCH: ok(batch_body(results, 1))})
+    steps = [component_step("go", "time.freeze")]
+    assert wait_lines(text(call("sdk_control_batch", {"steps": steps}))) == [
+        "      Wait after the action: duration UNKNOWN, outcome: timed_out."
+    ]
+
+
+def test_a_batch_step_with_no_verdict_gets_no_wait_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entry = step_result(0, "componentAction", True, acted(FROZEN))
+    del entry["success"]
+    answering(monkeypatch, {BATCH: ok(batch_body([entry], 1))})
+    steps = [component_step("go", "time.freeze", waitAfter="idle")]
+    assert wait_lines(text(call("sdk_control_batch", {"steps": steps}))) == []
 
 
 def test_a_batch_step_with_no_result_prints_its_wait_once(
