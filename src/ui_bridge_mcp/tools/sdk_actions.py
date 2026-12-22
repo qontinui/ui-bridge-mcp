@@ -259,9 +259,10 @@ def _idle_wait_line(data: Any) -> str:
 
     An answer with no ``idleWaitMs`` does not say the app waited: an app
     predating the wait on this door ignores ``waitAfter`` and answers at once.
-    Whether it waited is then UNKNOWN, never a settle. The app sends both fields
-    or neither, so an outcome beside no usable duration is still quoted, and a
-    duration that is no measurement is not called missing.
+    Whether it waited is then UNKNOWN, never a settle. From 0.89.0 the app sends
+    both fields or neither. An answer that breaks that is still reported as sent:
+    an outcome beside no usable duration is quoted, and a duration that is no
+    measurement is not called missing.
     """
     answer = as_dict(data)
     sent = answer.get("idleWaitMs")
@@ -793,13 +794,14 @@ and actionId it takes that tool's request, all optional, under the app's own
 names: params, verifyEffect (not verify_effect), timeoutMs (not
 timeout_ms), waitAfter, waitAfterTimeout, waitAfterMinStable (not
 wait_after, ...) and requestId. An action step takes the same three wait
-fields inside its request. A step sent with waitAfter that succeeds
-reports its wait on its entry: how long it took and how it ended
-(sdk_component_action's wait_after defines the outcomes). Its entry carries the action's own answer
-(result, effectVerification), and an action the app refuses fails the batch
-exactly as a failed action step does. A step runs in the tab its batch was sent to, so a componentAction step
-that carries tabId or targetTabId as a key of its own, with any value, is
-refused as that step and runs nothing.
+fields inside its request. A componentAction step's entry carries the action's
+own answer (result, effectVerification), and an action the app refuses fails
+the batch exactly as a failed action step does. A step of either kind that is
+sent with waitAfter and succeeds reports its wait on its entry: how long it took
+and how it ended (sdk_component_action's wait_after defines the outcomes). A
+step runs in the tab its batch was sent to, so a componentAction step that
+carries tabId or targetTabId as a key of its own, with any value, is refused as
+that step and runs nothing.
 
 Example, a Scene Bridge flow as ONE call, on an app that opted into the dev time
 controls (see sdk_component_action): freeze the scene, set the camera, step one

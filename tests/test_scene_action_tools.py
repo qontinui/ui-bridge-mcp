@@ -3367,6 +3367,13 @@ def test_a_step_entry_that_names_no_sent_step_reports_only_the_wait_it_carries(
         "      Wait after the action: 5ms, outcome: settled."
     ]
 
+    # An app older than 0.89.0 sends the duration alone.
+    entry["data"] = acted(FROZEN, idleWaitMs=5)
+    answering(monkeypatch, {BATCH: ok(batch_body([entry], 1))})
+    assert wait_lines(text(call("sdk_control_batch", {"steps": steps}))) == [
+        f"      Wait after the action: 5ms, {UNSAID}"
+    ]
+
 
 def test_a_batch_step_that_answers_only_an_outcome_reports_it(
     monkeypatch: pytest.MonkeyPatch,
